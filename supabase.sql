@@ -46,6 +46,9 @@ alter table books add column if not exists cover_path text;
 alter table books add column if not exists meta jsonb default '{}'::jsonb;
 -- Tanggal selesai dibaca (untuk hitungan bacaan per tahun/bulan)
 alter table books add column if not exists finished_at date;
+-- Jenis file (pdf/epub/mobi/text) dan tautan file di Google Drive dsb.
+alter table books add column if not exists file_kind text;
+alter table books add column if not exists file_link text;
 
 -- ---------- Potongan teks buku (untuk menu Cari Isi, dan Diskusi bila diaktifkan) ----------
 create table if not exists book_chunks (
@@ -122,6 +125,30 @@ create table if not exists frameworks (
   created_at  timestamptz default now(),
   updated_at  timestamptz default now()
 );
+-- Peta pikiran (pohon gagasan) untuk tiap kerangka
+alter table frameworks add column if not exists mindmap jsonb;
+
+-- ---------- Bab / bagian bacaan (status baca & catatan per bab) ----------
+create table if not exists chapters (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  book_id     uuid not null references books(id) on delete cascade,
+  idx         int not null default 0,
+  title       text not null default '',
+  author      text default '',
+  pages       text default '',
+  loc         int,
+  status      text not null default 'belum' check (status in ('belum','sedang','selesai')),
+  finished_at date,
+  summary     text default '',
+  argument    text default '',
+  critique    text default '',
+  quotes      text default '',
+  notes       text default '',
+  created_at  timestamptz default now(),
+  updated_at  timestamptz default now()
+);
+create index if not exists chapters_book on chapters (book_id, idx);
 
 -- ---------- Diskusi dengan Claude ----------
 create table if not exists conversations (
@@ -150,7 +177,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['themes','books','book_chunks','tasks','schedule_slots',
-                           'study_sessions','targets','frameworks','conversations','messages']
+                           'study_sessions','targets','frameworks','conversations','messages','chapters']
   loop
     execute format('alter table %I enable row level security', t);
     execute format('drop policy if exists "hanya pemilik" on %I', t);

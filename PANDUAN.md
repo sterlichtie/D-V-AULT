@@ -6,6 +6,14 @@ Panduan ini untuk Anda yang **belum pernah membuat website**. Ikuti urutannya pe
 
 ---
 
+## Sudah terpasang? Cara memperbarui ke versi baru
+
+1. **GitHub:** unggah (timpa) file `app.js`, `style.css`, `index.html`, `supabase.sql`, `PANDUAN.md`, dan **dua file baru** `formats.js` dan `mindmap.js` ke repository Anda (Add file → Upload files → Commit changes). Vercel memasang versi baru dalam ±1 menit.
+2. **Supabase:** SQL Editor → New query → tempel seluruh isi `supabase.sql` yang baru → **Run**. Ini menambah tabel bab dan beberapa kolom baru; data lama tidak terhapus. Sebelum langkah ini dijalankan, website tetap bisa dipakai, tetapi fitur bab, peta pikiran, dan tautan Drive belum aktif.
+3. Muat ulang website (Ctrl+Shift+R / tarik ke bawah di HP).
+
+---
+
 ## Gambaran singkat: website ini terdiri dari 3 bagian
 
 Bayangkan website ini seperti perpustakaan pribadi:
@@ -129,24 +137,35 @@ Supaya orang lain tidak bisa membuat akun di website Anda:
 
 ## Cara memakai (ringkas)
 
-0. **Mode terang / gelap:** tombol bulan/matahari ada di pojok kanan atas tampilan depan dan di kartu bergambar di bawah menu. Pilihan Anda diingat di perangkat itu. Klik tulisan **DÉ(V)AULT** di menu untuk kembali ke tampilan depan.
+0. **Kecerahan halaman:** penggeser ☀–☾ ada di tampilan depan, di kartu bergambar di bawah menu, di tombol bulan bulat di pojok kanan bawah setiap halaman, dan di Pengaturan. 0% = terang penuh, 100% = gelap penuh; di bawah 50% mode terang makin redup, mulai 50% mode gelap makin pekat. Di tempat yang sama ada pilihan **Bayangan pada gambar buku** (nyala/mati). Pilihan diingat per perangkat. Klik tulisan **DÉ(V)AULT** di menu untuk kembali ke tampilan depan.
 
 1. **Perpustakaan** → klik ikon **+ Isu baru** untuk membuat kelompok (Gender, Dekolonialisasi, Qur'an & Late Antiquity, dll.). Isu bisa diubah nama, deskripsi, warna, atau dihapus kapan saja (bacaannya tidak ikut terhapus). Satu bacaan boleh masuk beberapa isu.
-2. **+ Tambah bacaan** → unggah PDF → website membaca teksnya otomatis (tunggu sampai selesai, jangan tutup tab).
+2. **+ Tambah bacaan** → pilih file **PDF, EPUB, MOBI, TXT, atau MD** → website membaca teksnya otomatis (tunggu sampai selesai, jangan tutup tab). Untuk EPUB/MOBI, judul, penulis, tahun, penerbit, ISBN, dan sampul diisi otomatis bila tersedia — tetap periksa lagi.
+   - **Simpan file di vault** (bawaan): file diunggah ke Supabase dan bisa dibuka dari perangkat mana pun.
+   - **Jangan simpan file** (mis. filenya sudah ada di Google Drive): file hanya dibaca sekali di browser — teks, sampul, dan daftar isinya diambil, filenya tidak diunggah. Isi **Tautan file di Google Drive** agar tombol "Buka" bisa membukanya. Isinya tetap bisa dicari di **Cari Isi**. Kalau ingin membuka langsung di halaman/bagian tertentu, pilih "Pilih file dari perangkat" (file dibaca di browser, tidak diunggah).
+   - **EPUB/MOBI** dibuka di pembaca bawaan website (tombol **Baca e-book**), lengkap dengan daftar isi, tombol ‹ ›, dan ukuran huruf.
    - **Sampul:** halaman pertama PDF otomatis dijadikan gambar sampul. Kalau halaman 1 bukan sampul (misalnya artikel jurnal), buka bacaannya → **Ganti sampul** → unggah gambar sendiri atau pilih nomor halaman PDF lain. Bacaan tanpa gambar memakai sampul buatan berwarna isu.
    - **Warna pita pembatas** di setiap buku: biru muda = belum dibaca, kuning = sedang dibaca, hijau = selesai.
 3. **Ganti nama** bacaan: klik ikon pensil di samping judul. **Identitas lengkap** (penerbit, kota, edisi, jurnal, volume, halaman, ISBN/DOI, bahasa, tautan, editor, penerjemah): klik **Ubah identitas**.
-4. Buka bacaan → isi **Argumen utama**, **Temuan**, **Kritik saya**, **Kutipan penting**, **Catatan lain**. Tersimpan otomatis.
-5. **Cari Isi** → cari kata atau frasa di dalam isi semua PDF (atau hanya di satu isu). Hasilnya menunjukkan halaman dan kalimat sekitarnya; tombol **Buka** membuka PDF di halaman itu.
+4. **Bab / bagian** (di halaman bacaan): daftar bab dengan status *Belum / Sedang / Selesai*, isi ringkas tiap bab, dan catatan per bab (isi bab, argumen, kritik, kutipan, catatan lain). Cocok untuk buku yang hanya dibaca sebagian, atau antologi/kumpulan artikel (isi **Penulis bab**).
+   - **Ambil dari daftar isi** mengambil bab dari daftar isi EPUB/MOBI atau *bookmark* PDF. PDF tanpa bookmark tidak punya daftar isi digital — tambahkan lewat **Tambah beberapa** (satu bab per baris: `Judul | Penulis | Halaman`).
+   - Saat satu bab mulai/selesai dibaca, status buku otomatis menjadi *Sedang dibaca*; bila semua bab selesai, website menanyakan apakah buku ditandai *Selesai*.
+   - Isi **Lokasi di file** (halaman PDF / bagian e-book) agar tombol **Buka** di tiap bab berfungsi dan hasil Cari Isi menampilkan nama babnya.
+5. Buka bacaan → isi **Argumen utama**, **Temuan**, **Kritik saya**, **Kutipan penting**, **Catatan lain**. Tersimpan otomatis.
+6. **Cari Isi** → cari kata atau frasa di dalam isi semua bacaan (termasuk yang filenya tidak disimpan di vault) (atau hanya di satu isu). Hasilnya menunjukkan halaman dan kalimat sekitarnya; tombol **Buka** membuka PDF di halaman itu.
    - `kolonialitas modernitas` → halaman yang memuat kedua kata
    - `"late antiquity"` → frasa persis
    - `hadis or hadith or hadits` → salah satu kata
    - `gender -barat` → buang hasil yang memuat "barat"
-6. **Jadwal & Target** → isi jadwal mingguan; lihat kalender (deadline tugas, sesi belajar, target); atur target belajar dan kemajuannya.
-7. **Tugas** → catat tugas dan deadline-nya. Beranda menampilkan deadline terdekat.
-8. **Kerangka Berpikir** → tulis kerangka Anda dan tautkan ke isu serta bacaan yang relevan.
-9. **Hitungan bacaan:** Beranda menampilkan jumlah bacaan yang sudah dibaca, yang selesai tahun ini, yang sedang dan belum dibaca, plus grafik kecil per bulan. Saat status diubah menjadi *Selesai*, tanggal hari itu otomatis dicatat; tanggalnya bisa diubah di halaman bacaan (kolom "selesai pada").
-10. **Ekspor catatan:** tombol **Ekspor catatan** ada di halaman bacaan, di Perpustakaan, dan di Pengaturan. Pilih satu bacaan, satu isu, semua, atau berdasarkan status; lalu pilih format **Markdown (.md)**, **Word (.doc)**, atau **Cetak / simpan PDF**. Bisa sekaligus menyertakan kerangka berpikir terkait.
+7. **Jadwal & Target** → isi jadwal mingguan; lihat kalender (deadline tugas, sesi belajar, target); atur target belajar dan kemajuannya.
+8. **Tugas** → catat tugas dan deadline-nya. Beranda menampilkan deadline terdekat.
+9. **Kerangka Berpikir** → dua tampilan: **Teks** dan **Peta pikiran**.
+   - Di tab Peta pikiran: klik gagasan untuk memilih, **Tab** = tambah cabang, **Enter** = tambah gagasan setingkat, **klik dua kali / F2** = ubah teks, **Delete** = hapus, **Shift+Tab** = naikkan tingkat, **Alt+↑/↓** = ubah urutan, **Spasi** = lipat/buka cabang. Seret latar untuk menggeser, gulir untuk zoom.
+   - **Buat dari teks** menyusun peta otomatis dari poin bertingkat di tab Teks (`1.`, `1.1`, atau `-` dengan inden). Peta yang ada akan ditimpa (website meminta konfirmasi dulu).
+   - **Ekspor…**: Gambar PNG, PDF (lewat jendela cetak), OPML (bisa dibuka XMind, MindNode, dll.), atau Markdown.
+10. **Hitungan bacaan:** Beranda menampilkan jumlah bacaan yang sudah dibaca, yang selesai tahun ini, yang sedang dan belum dibaca, plus grafik kecil per bulan. Saat status diubah menjadi *Selesai*, tanggal hari itu otomatis dicatat; tanggalnya bisa diubah di halaman bacaan (kolom "selesai pada").
+11. **Ekspor catatan:** tombol **Ekspor catatan** ada di halaman bacaan, di Perpustakaan, dan di Pengaturan. Pilih satu bacaan, **judul tertentu** (centang), satu isu, semua, atau berdasarkan status; pilih format **Markdown (.md)**, **Word (.doc)**, atau **Cetak / simpan PDF**; lalu **Satu file gabungan** atau **Satu file per judul** (diunduh sebagai .zip, nama file = judul bacaan). Catatan per bab ikut disertakan. Catatan satu bab saja: buka bab itu → **Ekspor catatan bab**.
+12. **Ekspor RIS (Zotero/Mendeley):** tombol **Ekspor RIS** di halaman bacaan, Perpustakaan, dan Pengaturan. Bab yang punya penulis sendiri bisa ikut diekspor sebagai *Book Section*. Di Zotero: File → Import… → pilih file .ris. Di Mendeley: File → Import → RIS. Hasilnya hanya selengkap identitas yang Anda isi.
 
 ---
 
@@ -157,7 +176,9 @@ Supaya orang lain tidak bisa membuat akun di website Anda:
 3. **Nomor halaman** hasil pencarian adalah urutan halaman di file PDF, belum tentu sama dengan nomor halaman cetak. Cek ke halaman aslinya sebelum mengutip.
 4. **Supabase gratis "tidur" setelah ±1 minggu tidak dipakai.** Data tidak hilang. Kalau website tiba-tiba tidak bisa memuat data, buka supabase.com → proyek Anda → **Resume project**. Supabase juga mengirim email peringatan sebelumnya.
 5. **Kapasitas gratis:** file 1 GB total, database 500 MB (cukup untuk ratusan buku). Batas per file 50 MB.
-6. **Cadangan:** Pengaturan → **Unduh cadangan (JSON)**. Lakukan rutin, misalnya sebulan sekali. (File PDF tetap tersimpan di Supabase.)
+6. **E-book:** MOBI ber-DRM (dibeli dari toko Kindle) dan format AZW3/KFX tidak bisa dibaca — ubah dulu ke EPUB, mis. dengan Calibre (untuk e-book tanpa DRM). E-book tidak punya nomor halaman tetap; hasil pencarian ditandai "bag." (bagian/berkas di dalam e-book), bukan halaman cetak.
+7. **File yang tidak disimpan di vault:** teksnya tetap disimpan di database (agar bisa dicari) — kira-kira seukuran teks bukunya. Tombol "Buka" butuh tautan Drive atau file yang sama di perangkat Anda. Bila filenya dihapus dari Drive, catatan dan teks yang bisa dicari tetap aman.
+8. **Cadangan:** Pengaturan → **Unduh cadangan (JSON)**. Lakukan rutin, misalnya sebulan sekali. (File PDF tetap tersimpan di Supabase.)
 
 ---
 
@@ -171,6 +192,7 @@ Supaya orang lain tidak bisa membuat akun di website Anda:
 | Cari Isi: "Fungsi pencarian belum ada di database" | Jalankan ulang `supabase.sql` (Langkah 1b). |
 | Login: "Email atau kata sandi salah" | Cek akun di Supabase → Authentication → Users. Pastikan statusnya *confirmed* (Langkah 1d, centang Auto Confirm). |
 | Data tiba-tiba tidak muncul / koneksi gagal | Proyek Supabase sedang di-pause. Buka supabase.com → **Resume project**. |
+| Muncul "Database perlu diperbarui" / fitur bab, peta pikiran, atau tautan Drive tidak aktif | Anda memakai versi baru website dengan database lama. Supabase → **SQL Editor** → tempel isi `supabase.sql` yang baru → **Run** → muat ulang website. Aman dijalankan ulang; data lama tidak terhapus. |
 | Unggah PDF gagal | Ukuran > 50 MB, atau Langkah 1b belum dijalankan (bucket `books` belum ada). |
 
 **Mengubah sesuatu di kemudian hari:** cukup ubah file di GitHub (klik file → ikon pensil → edit → *Commit changes*). Vercel otomatis memasang versi barunya dalam ±1 menit.

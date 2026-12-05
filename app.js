@@ -3,6 +3,9 @@
 //  Anda tidak perlu mengubah file ini untuk pemasangan biasa.
 // =====================================================================
 
+import { parseEpub, parseMobi, zipFiles, risRecord, risType } from '/formats.js';
+import { mindMapEditor, mapFromText, mapToMarkdown, mapToOpml, mapToSvg, mapToPng, newMap } from '/mindmap.js';
+
 const SUPABASE_CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 const PDFJS_CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs';
 const PDFJS_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
@@ -14,6 +17,9 @@ const MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 
 const THEME_COLORS = ['#1b2b4b', '#5b7fb3', '#2f5d7c', '#7a9cc6', '#3b4f8a', '#4f86a8', '#26466e', '#8aa7cf'];
 const KINDS = ['buku', 'artikel', 'bab buku', 'tesis/disertasi', 'sumber primer', 'lainnya'];
 const READING = { belum: 'Belum dibaca', sedang: 'Sedang dibaca', selesai: 'Selesai' };
+const CH_STATUS = { belum: 'Belum dibaca', sedang: 'Sedang dibaca', selesai: 'Selesai' };
+const CH_NOTE_FIELDS = [['summary', 'Isi bab (tentang apa)'], ['argument', 'Argumen'], ['critique', 'Kritik saya'], ['quotes', 'Kutipan penting'], ['notes', 'Catatan lain']];
+const FILE_ACCEPT = '.pdf,.epub,.mobi,.azw,.prc,.txt,.md,application/pdf,application/epub+zip,text/plain,text/markdown';
 // Identitas lengkap bacaan (disimpan di kolom books.meta)
 const META_FIELDS = [
   ['editor', 'Editor'], ['translator', 'Penerjemah'], ['publisher', 'Penerbit'], ['place', 'Kota terbit'],
@@ -38,6 +44,7 @@ const NAV = [
 const TABLES = {
   themes: 'themes', books: 'books', tasks: 'tasks', slots: 'schedule_slots',
   sessions: 'study_sessions', targets: 'targets', frameworks: 'frameworks', conversations: 'conversations',
+  chapters: 'chapters',
 };
 
 let sb = null;
@@ -46,8 +53,8 @@ let CFG = {};
 const AI = () => Boolean(CFG.aiConfigured);
 const S = {
   user: null,
-  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [],
-  msgs: {},
+  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [], chapters: [],
+  msgs: {}, schemaMissing: [], fwTab: 'teks',
   view: 'beranda', bookId: null, frameworkId: null, convId: null,
   libTheme: 'all', libSearch: '', libStatus: 'all',
   taskFilter: 'aktif', searchQuery: '', searchScope: 'all', jadwalTab: 'mingguan', calMonth: firstOfMonth(new Date()),
@@ -94,6 +101,7 @@ function toast(msg, kind = '') {
 
 function errMsg(e) {
   const m = e?.message || String(e);
+  if (/column .* does not exist|Could not find the '.*' column/i.test(m)) return 'Kolom database untuk fitur baru belum ada. Jalankan ulang file supabase.sql di Supabase (aman dijalankan ulang), lalu muat ulang halaman.';
   if (/relation .* does not exist|Could not find the table/i.test(m)) return 'Tabel database belum dibuat. Jalankan file supabase.sql di Supabase (lihat PANDUAN).';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Koneksi gagal. Periksa internet, atau proyek Supabase sedang di-pause.';
   if (/JWT|token/i.test(m) && /expired|invalid/i.test(m)) return 'Sesi login habis. Silakan muat ulang halaman dan login lagi.';
@@ -209,22 +217,67 @@ function art(markup, cls, tag = 'div') {
   el.innerHTML = markup; // hanya SVG statis dari file ini
   return el;
 }
-// ---------- Mode terang / gelap ----------
-function currentTheme() { return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'; }
-function updateToggle(b) {
-  const dark = currentTheme() === 'dark';
-  b.title = dark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap';
-  setKids(b, art(iconSvg(dark ? 'sun' : 'moon'), null, 'span'), h('span', { class: 'tt-label' }, dark ? 'Mode terang' : 'Mode gelap'));
+// ---------- Kecerahan bertahap (0 = terang penuh, 100 = gelap penuh) ----------
+function getTone() {
+  const v = Number(document.documentElement.dataset.tone);
+  return Number.isFinite(v) && document.documentElement.dataset.tone !== undefined ? v : (document.documentElement.dataset.theme === 'dark' ? 100 : 0);
 }
-function setTheme(t) {
-  document.documentElement.dataset.theme = t;
-  try { localStorage.setItem('devault-theme', t); } catch { /* abaikan */ }
-  document.querySelectorAll('.theme-toggle').forEach(updateToggle);
+function applyTone(t) {
+  t = Math.max(0, Math.min(100, Math.round(Number(t) || 0)));
+  const r = document.documentElement;
+  r.dataset.tone = String(t);
+  r.dataset.theme = t >= 50 ? 'dark' : 'light';
+  r.style.setProperty('--dim', t < 50 ? (t / 50).toFixed(3) : '0');
+  r.style.setProperty('--lift', t >= 50 ? ((100 - t) / 50).toFixed(3) : '0');
+  return t;
 }
-function themeToggle(cls = '') {
-  const b = h('button', { class: `theme-toggle ${cls}`, type: 'button', onclick: () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark') });
-  updateToggle(b);
-  return b;
+function syncTone(el) {
+  const t = getTone();
+  const r = el.querySelector('input[type=range]');
+  if (r && Number(r.value) !== t) r.value = String(t);
+  const l = el.querySelector('.tone-val');
+  if (l) l.textContent = `${t}%`;
+  el.title = `Kecerahan halaman: ${t}% ke arah gelap`;
+}
+function setTone(t, save = true) {
+  t = applyTone(t);
+  if (save) { try { localStorage.setItem('devault-tone', String(t)); localStorage.setItem('devault-theme', t >= 50 ? 'dark' : 'light'); } catch { /* abaikan */ } }
+  document.querySelectorAll('.tone-ctl').forEach(syncTone);
+  window.dispatchEvent(new CustomEvent('devault-tone', { detail: t }));
+}
+function setTheme(t) { setTone(t === 'dark' ? 100 : 0); }
+function toneControl(cls = '') {
+  const range = h('input', { type: 'range', min: '0', max: '100', step: '1', value: String(getTone()), 'aria-label': 'Kecerahan halaman: 0 = terang penuh, 100 = gelap penuh', oninput: (e) => setTone(Number(e.target.value)) });
+  const el = h('div', { class: `tone-ctl ${cls}` },
+    h('button', { type: 'button', class: 'tone-ico', title: 'Terang penuh', onclick: () => setTone(0) }, art(iconSvg('sun'), null, 'span')),
+    range,
+    h('button', { type: 'button', class: 'tone-ico', title: 'Gelap penuh', onclick: () => setTone(100) }, art(iconSvg('moon'), null, 'span')),
+    h('span', { class: 'tone-val' }));
+  syncTone(el);
+  return el;
+}
+function bookShadowOn() { return document.documentElement.dataset.bookshadow !== 'off'; }
+function setBookShadow(on) {
+  document.documentElement.dataset.bookshadow = on ? 'on' : 'off';
+  try { localStorage.setItem('devault-bookshadow', on ? 'on' : 'off'); } catch { /* abaikan */ }
+  document.querySelectorAll('.bookshadow-cb').forEach((cb) => { cb.checked = on; });
+}
+function bookShadowToggle() {
+  return h('label', { class: 'row small bs-toggle' },
+    h('input', { type: 'checkbox', class: 'bookshadow-cb', checked: bookShadowOn(), onchange: (e) => setBookShadow(e.target.checked) }),
+    'Bayangan pada gambar buku');
+}
+// Tombol tampilan yang selalu ada di pojok kanan bawah setiap halaman
+function toneFab() {
+  const pop = h('div', { class: 'tone-pop hidden' },
+    h('div', { class: 'tp-title' }, 'Kecerahan halaman'),
+    toneControl(),
+    h('p', { class: 'small muted', style: { margin: '.2rem 0 .5rem' } }, '0% = terang penuh · 100% = gelap penuh'),
+    bookShadowToggle());
+  const btn = h('button', { class: 'tone-fab', type: 'button', title: 'Atur kecerahan & tampilan', 'aria-label': 'Atur kecerahan & tampilan',
+    onclick: (e) => { e.stopPropagation(); pop.classList.toggle('hidden'); } }, art(iconSvg('moon'), null, 'span'));
+  document.addEventListener('click', (e) => { if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target !== btn) pop.classList.add('hidden'); });
+  return h('div', { class: 'tone-fab-wrap' }, pop, btn);
 }
 
 const ART = {
@@ -404,12 +457,33 @@ function emptyToNull(v) { return v === '' || v == null ? null : v; }
 // ---------------------------------------------------------------------
 //  Data
 // ---------------------------------------------------------------------
+// Fitur baru butuh tabel/kolom baru. Bila supabase.sql belum dijalankan ulang, aplikasi tetap jalan
+// dan hanya fitur barunya yang dinonaktifkan sambil menampilkan pemberitahuan.
+async function probeSchema() {
+  const checks = [['books', 'books', 'file_kind,file_link'], ['frameworks', 'frameworks', 'mindmap'], ['chapters', 'chapters', 'id']];
+  const missing = [];
+  await Promise.all(checks.map(async ([key, table, cols]) => {
+    const { error } = await sb.from(table).select(cols).limit(1);
+    if (error) missing.push(key);
+  }));
+  S.schemaMissing = missing;
+}
+const hasSchema = (key) => !S.schemaMissing.includes(key);
 async function loadAll() {
+  await probeSchema();
   await Promise.all(Object.entries(TABLES).map(async ([key, table]) => {
+    if (key === 'chapters' && !hasSchema('chapters')) { S.chapters = []; return; }
     const { data, error } = await sb.from(table).select('*').order('created_at', { ascending: true });
     if (error) throw error;
     S[key] = data || [];
   }));
+}
+function schemaNotice() {
+  if (!S.schemaMissing.length) return null;
+  const names = { books: 'file e-book & tautan Drive', frameworks: 'peta pikiran', chapters: 'daftar bab' };
+  return h('div', { class: 'notice', style: { marginBottom: '1rem' } },
+    h('strong', null, 'Database perlu diperbarui. '),
+    `Fitur ${S.schemaMissing.map((k) => names[k]).join(', ')} belum aktif. Buka Supabase → SQL Editor, tempel isi file supabase.sql yang baru, klik Run, lalu muat ulang halaman ini. Data lama tidak terhapus.`);
 }
 async function upsert(key, row) {
   const table = TABLES[key];
@@ -495,6 +569,7 @@ function renderShell() {
     h('div', { class: 'shell' },
       h('nav', { class: 'nav', id: 'nav' }),
       h('main', { class: 'main', id: 'main' })),
+    toneFab(),
   );
   renderNav();
   renderMain();
@@ -510,11 +585,11 @@ function renderNav() {
       onclick: () => go(id, id === 'perpustakaan' ? { bookId: null } : {}),
     }, art(iconSvg(id), 'ico', 'span'), label)),
     h('div', { class: 'spacer' }),
-    themeToggle('mobile-toggle'),
+    toneControl('mobile-toggle'),
     h('div', { class: 'vault-card' },
       art(ART.stack, 'vc-art'),
       h('div', { class: 'vc-cap' }, 'neatly laid · gently made'),
-      themeToggle(),
+      toneControl('on-dark'),
       h('button', { class: 'vc-link', onclick: showLanding }, 'Tampilan depan')),
     h('div', { class: 'who' }, S.user?.email || ''),
   );
@@ -529,7 +604,7 @@ function renderMain() {
   };
   let content;
   try { content = (views[S.view] || viewBeranda)(); } catch (e) { console.error(e); content = h('div', { class: 'notice bad' }, `Terjadi kesalahan tampilan: ${e.message}`); }
-  setKids(main, content);
+  setKids(main, ['beranda', 'pengaturan'].includes(S.view) ? schemaNotice() : null, content);
 }
 
 // ---------------------------------------------------------------------
@@ -870,7 +945,7 @@ function themeChip(t) {
   return h('span', { class: 'chip' }, h('span', { class: 'dot', style: { background: safeColor(t.color) } }), t.name);
 }
 function textBadge(b) {
-  if (!b.file_path) return h('span', { class: 'badge' }, 'tanpa file');
+  if (!hasFile(b)) return h('span', { class: 'badge' }, 'tanpa file');
   const map = { ok: ['ok', 'teks siap'], no_text: ['warn', 'scan: teks tak terbaca'], processing: ['warn', 'teks belum selesai'], error: ['bad', 'gagal diproses'], none: ['', 'teks belum diproses'] };
   const [cls, l] = map[b.text_status] || map.none;
   return h('span', { class: `badge ${cls}` }, l);
@@ -898,8 +973,9 @@ function viewPerpustakaan() {
     setKids(grid, list.length ? list.map((b) => {
       const tile = bookTile(b);
       const extra = [
-        b.file_path && b.text_status !== 'ok' ? textBadge(b) : null,
-        !b.file_path ? h('span', { class: 'badge' }, 'tanpa file') : null,
+        hasFile(b) && b.text_status !== 'ok' ? textBadge(b) : null,
+        !hasFile(b) ? h('span', { class: 'badge' }, 'tanpa file') : null,
+        chapterBadge(b),
         hasNotes(b) ? h('span', { class: 'badge ok' }, 'ada catatan') : null,
       ].filter(Boolean);
       if (extra.length) tile.querySelector('.book-meta').append(h('div', { class: 'row' }, extra));
@@ -914,6 +990,7 @@ function viewPerpustakaan() {
         h('p', { class: 'muted' }, `${S.books.length} bacaan · ${S.books.filter((x) => x.reading_status === 'selesai').length} sudah dibaca · ${S.books.filter((x) => x.reading_status === 'sedang').length} sedang dibaca`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: () => exportModal({ themeId: theme(S.libTheme) ? S.libTheme : null }) }, 'Ekspor catatan'),
+        h('button', { class: 'btn', title: 'Identitas bacaan untuk Zotero/Mendeley', onclick: () => risModal({ bookIds: theme(S.libTheme) ? S.books.filter((b) => (b.theme_ids || []).includes(S.libTheme)).map((b) => b.id) : null }) }, 'Ekspor RIS'),
         h('button', { class: 'btn primary', onclick: () => bookModal(null) }, '+ Tambah bacaan'))),
     catRow((id) => { S.libTheme = id; renderMain(); }, active),
     activeTheme ? h('div', { class: 'theme-card' },
@@ -979,7 +1056,7 @@ function themeCheckboxes(selected) {
 
 function bookModal(b) {
   const isNew = !b;
-  const file = h('input', { type: 'file', accept: '.pdf,.txt,.md,application/pdf,text/plain' });
+  const file = h('input', { type: 'file', accept: FILE_ACCEPT });
   const cover = h('input', { type: 'file', accept: 'image/*' });
   const title = h('input', { type: 'text', value: b?.title || '' });
   const author = h('input', { type: 'text', value: b?.author || '' });
@@ -987,6 +1064,13 @@ function bookModal(b) {
   const kind = selectEl(Object.fromEntries(KINDS.map((k) => [k, k])), b?.kind || 'buku');
   const status = selectEl(READING, b?.reading_status || 'belum');
   const themes = themeCheckboxes(b?.theme_ids || (S.libTheme !== 'all' && S.libTheme !== 'none' ? [S.libTheme] : []));
+  const link = h('input', { type: 'url', value: b?.file_link || '', placeholder: 'https://drive.google.com/…', disabled: !hasSchema('books') });
+  const storeDefault = !(b && !b.file_path && b.file_name);
+  const storeOpt = (v, label, hint) => h('label', { class: 'opt' },
+    h('input', { type: 'radio', name: 'store-file', value: v, checked: (v === 'yes') === storeDefault }), h('span', null, label, h('small', null, hint)));
+  const store = h('div', { class: 'export-opts' },
+    storeOpt('yes', 'Simpan file di vault', 'Bisa dibuka dari perangkat mana pun. Memakai kuota penyimpanan Supabase (gratis 1 GB).'),
+    storeOpt('no', 'Jangan simpan file', 'Hanya teks, sampul, dan daftar isinya yang diambil. File asli tetap di Google Drive/perangkat Anda; isi tautannya di bawah.'));
   const meta = b?.meta || {};
   const metaInputs = {};
   const metaBox = h('details', { class: 'meta-box', open: Object.values(meta).some((v) => v && String(v).trim()) },
@@ -996,13 +1080,39 @@ function bookModal(b) {
       metaInputs[k] = inp;
       return field(l, inp);
     })));
-  file.addEventListener('change', () => {
+  const fileNote = h('p', { class: 'small muted hidden', style: { margin: 0 } });
+  let pre = null; // e-book yang sudah dibaca saat file dipilih (dipakai ulang saat menyimpan)
+  file.addEventListener('change', async () => {
     const f = file.files[0];
-    if (f && !title.value.trim()) title.value = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+    pre = null;
+    fileNote.classList.add('hidden');
+    if (!f) return;
+    if (!title.value.trim()) title.value = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+    const k = fileKind(f.name, f.type);
+    if (k === 'unsupported') { fileNote.textContent = 'Format AZW3/KFX belum didukung. Ubah dulu ke EPUB (mis. dengan Calibre).'; fileNote.classList.remove('hidden'); return; }
+    if (k !== 'epub' && k !== 'mobi') return;
+    try {
+      const eb = await parseEbook(f, k);
+      pre = { file: f, eb };
+      const m = eb.meta || {};
+      const fill = (inp, v) => { if (v && !inp.value.trim()) inp.value = v; };
+      if (m.title) title.value = title.value.trim() && title.value !== f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') ? title.value : m.title;
+      fill(author, m.author); fill(year, m.year);
+      fill(metaInputs.publisher, m.publisher); fill(metaInputs.language, m.language); fill(metaInputs.identifier, m.identifier);
+      if (m.publisher || m.identifier || m.language) metaBox.open = true;
+      fileNote.textContent = `E-book terbaca: ${eb.sections.length} bagian, ${eb.toc.length} entri daftar isi${eb.cover ? ', ada sampul' : ''}. Identitas diisi otomatis bila kolomnya kosong; periksa lagi.`;
+      fileNote.classList.remove('hidden');
+    } catch (e) {
+      fileNote.textContent = `File tidak bisa dibaca: ${errMsg(e)}`;
+      fileNote.classList.remove('hidden');
+    }
   });
   openModal(isNew ? 'Tambah bacaan' : 'Ubah identitas bacaan', h('div', { class: 'stack' },
-    field(isNew ? 'File (PDF, TXT, atau MD) — opsional' : 'Ganti file (opsional)', file,
-      'Maks. 50 MB. Halaman pertama PDF otomatis dijadikan sampul. PDF hasil scan tidak bisa dicari isinya kecuali sudah di-OCR.'),
+    field(isNew ? 'File (PDF, EPUB, MOBI, TXT, atau MD) — opsional' : 'Ganti file (opsional)', file,
+      'Maks. 50 MB. Sampul diambil dari halaman pertama PDF atau dari e-book. PDF hasil scan tidak bisa dicari isinya kecuali sudah di-OCR. MOBI ber-DRM (dibeli dari Kindle) tidak bisa dibaca.'),
+    fileNote,
+    h('div', { class: 'field' }, h('span', null, 'Penyimpanan file'), store),
+    field('Tautan file di Google Drive (opsional)', link, hasSchema('books') ? 'Untuk tombol "Buka" bila file tidak disimpan di vault. Pastikan tautan bisa dibuka akun Anda.' : 'Aktif setelah supabase.sql dijalankan ulang.'),
     field('Gambar sampul sendiri (opsional)', cover, 'Isi bila halaman pertama PDF bukan sampul, mis. untuk artikel. JPG/PNG.'),
     field('Judul', title), field('Penulis', author),
     h('div', { class: 'row' }, field('Tahun', year), field('Jenis', kind), field('Status baca', status)),
@@ -1014,14 +1124,27 @@ function bookModal(b) {
         if (!title.value.trim()) { toast('Isi judul bacaan.', 'bad'); return true; }
         const f = file.files[0];
         const cf = cover.files[0];
+        const keep = store.querySelector('input:checked').value === 'yes';
+        const lk = link.value.trim();
         if (f && f.size > 50 * 1024 * 1024) { toast('File lebih dari 50 MB. Kompres dulu atau pecah per bab.', 'bad'); return true; }
-        const saved = await upsert('books', {
+        if (f && fileKind(f.name, f.type) === 'unsupported') { toast('Format AZW3/KFX belum didukung. Ubah dulu ke EPUB.', 'bad'); return true; }
+        if (lk && !/^https:\/\//i.test(lk)) { toast('Tautan harus diawali https://', 'bad'); return true; }
+        if (f && !keep && b?.file_path && !(await confirmDialog(`File lama "${b.file_name || ''}" yang tersimpan di vault akan dihapus dari penyimpanan dan diganti teks dari file baru (file baru tidak disimpan). Lanjutkan?`, 'Lanjutkan'))) return true;
+        if (!f && b && !keep && b.file_path && !(await confirmDialog(`Hapus file "${b.file_name || ''}" dari penyimpanan vault? Teks yang sudah terbaca, sampul, dan catatan tetap ada; tombol "Buka" akan memakai tautan Drive atau file dari perangkat.`, 'Hapus file dari vault'))) return true;
+        const row = {
           id: b?.id, title: title.value.trim(), author: author.value.trim(), year: year.value.trim(),
           kind: kind.value, ...readingFields(b, status.value), theme_ids: themes.get(), updated_at: new Date().toISOString(),
           meta: Object.fromEntries(Object.entries(metaInputs).map(([k, el]) => [k, el.value.trim()]).filter(([, v]) => v)),
-        });
+        };
+        if (hasSchema('books') && lk !== (b?.file_link || '')) row.file_link = emptyToNull(lk);
+        const saved = await upsert('books', row);
+        if (!f && b && !keep && b.file_path) {
+          await sb.storage.from(BUCKET).remove([b.file_path]);
+          await patch('books', b.id, { file_path: null });
+          toast('File dihapus dari penyimpanan vault.', 'ok');
+        }
         if (cf) await run(async () => saveCover(saved, await downscaleImage(cf)));
-        if (f) setTimeout(() => run(() => attachFile(book(saved.id), f, { makeCover: !cf })), 0);
+        if (f) setTimeout(() => run(() => processFile(book(saved.id), f, { store: keep, makeCover: !cf, pre: pre?.file === f ? pre.eb : null })), 0);
         if (isNew) go('perpustakaan', { bookId: saved.id }); else renderMain();
       },
     },
@@ -1096,10 +1219,10 @@ async function coverFromPdf(b, n) {
   const prog = progressModal('Membuat sampul dari PDF');
   try {
     prog.set('Mengambil file…', 0.2);
-    const { data, error } = await sb.storage.from(BUCKET).download(b.file_path);
-    if (error) throw error;
+    const f = await getBookFile(b);
+    if (!f) { prog.close(); return; }
     prog.set(`Menggambar halaman ${n}…`, 0.6);
-    const doc = await openPdf(data);
+    const doc = await openPdf(f);
     try { await saveCover(b, await renderPdfPage(doc, n)); } finally { await doc.destroy(); }
     prog.close();
     toast('Sampul diperbarui.', 'ok');
@@ -1108,19 +1231,82 @@ async function coverFromPdf(b, n) {
 
 function safeName(n) { return n.normalize('NFKD').replace(/[^\w.-]+/g, '_').replace(/_+/g, '_').slice(-120); }
 
-async function attachFile(b, f, { makeCover = true } = {}) {
-  const prog = progressModal('Mengunggah & membaca file');
+// ---------- Jenis file & e-book ----------
+function fileKind(name, type) {
+  const n = String(name || '').toLowerCase();
+  if (type === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
+  if (type === 'application/epub+zip' || n.endsWith('.epub')) return 'epub';
+  if (/\.(mobi|azw|prc)$/.test(n)) return 'mobi';
+  if (/\.(azw3|kfx|azw4)$/.test(n)) return 'unsupported';
+  return 'text';
+}
+function bookKind(b) { return b.file_kind || (b.file_name ? fileKind(b.file_name) : null); }
+function hasFile(b) { return Boolean(b.file_path || b.file_name); }
+function isEbook(b) { const k = bookKind(b); return k === 'epub' || k === 'mobi'; }
+function locLabel(b, from, to) {
+  if (from == null) return '';
+  const unit = isEbook(b) ? 'bag.' : 'hlm.';
+  return to && to !== from ? `${unit} ${from}–${to}` : `${unit} ${from}`;
+}
+const ebookCache = new Map(); // id bacaan -> e-book yang sudah dibaca (hanya selama tab terbuka)
+const localFiles = new Map(); // id bacaan -> File dari perangkat (hanya selama tab terbuka)
+function parseEbook(f, kind) { return kind === 'epub' ? parseEpub(f) : parseMobi(f); }
+
+// Memilih file dari perangkat lewat jendela kecil (aman dari pemblokir pop-up).
+function pickLocalFile(b, message) {
+  return new Promise((resolve) => {
+    let done = false;
+    const inp = h('input', { type: 'file', accept: FILE_ACCEPT });
+    const m = openModal('Pilih file dari perangkat', h('div', { class: 'stack' },
+      h('p', { class: 'small', style: { margin: 0 } }, message || `File "${b.file_name || b.title}" tidak disimpan di vault. Pilih file yang sama dari perangkat Anda (mis. hasil unduhan dari Google Drive). File hanya dibaca di browser, tidak diunggah.`),
+      inp,
+      b.file_link ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Belum punya filenya di perangkat? ', h('a', { href: b.file_link, target: '_blank', rel: 'noopener noreferrer' }, 'Buka tautan Drive'), ' lalu unduh.') : null),
+    [{ label: 'Batal', onClick: () => { done = true; resolve(null); } }], { noFocus: true });
+    inp.addEventListener('change', () => { if (inp.files[0] && !done) { done = true; m.close(); resolve(inp.files[0]); } });
+    const obs = new MutationObserver(() => { if (!document.body.contains(m.box)) { obs.disconnect(); if (!done) { done = true; resolve(null); } } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+async function fetchStoredFile(b) {
+  const { data, error } = await sb.storage.from(BUCKET).download(b.file_path);
+  if (error) throw error;
+  return new File([data], b.file_name || 'file', { type: data.type || '' });
+}
+async function getBookFile(b) {
+  if (b.file_path) return fetchStoredFile(b);
+  if (localFiles.has(b.id)) return localFiles.get(b.id);
+  const f = await pickLocalFile(b);
+  if (f) localFiles.set(b.id, f);
+  return f;
+}
+
+async function processFile(b, f, { store = true, makeCover = true, pre = null } = {}) {
+  const kind = fileKind(f.name, f.type);
+  if (kind === 'unsupported') throw new Error('Format AZW3/KFX belum didukung. Ubah dulu ke EPUB (mis. dengan Calibre), lalu unggah EPUB-nya.');
+  const prog = progressModal(store ? 'Mengunggah & membaca file' : 'Membaca file (tidak disimpan)');
   try {
-    prog.set('Mengunggah file…', 0.05);
-    const path = `${S.user.id}/${b.id}/${Date.now()}_${safeName(f.name)}`;
-    const { error } = await sb.storage.from(BUCKET).upload(path, f, { upsert: true, contentType: f.type || undefined });
-    if (error) throw error;
-    if (b.file_path && b.file_path !== path) await sb.storage.from(BUCKET).remove([b.file_path]);
-    const updated = await patch('books', b.id, { file_path: path, file_name: f.name, file_size: f.size, text_status: 'none' });
-    const result = await indexBook(updated, f, prog, { makeCover });
+    const fields = { file_name: f.name, file_size: f.size, text_status: 'none' };
+    if (hasSchema('books')) fields.file_kind = kind;
+    if (store) {
+      prog.set('Mengunggah file…', 0.05);
+      const path = `${S.user.id}/${b.id}/${Date.now()}_${safeName(f.name)}`;
+      const { error } = await sb.storage.from(BUCKET).upload(path, f, { upsert: true, contentType: f.type || undefined });
+      if (error) throw error;
+      if (b.file_path && b.file_path !== path) await sb.storage.from(BUCKET).remove([b.file_path]);
+      fields.file_path = path;
+    } else {
+      if (b.file_path) await sb.storage.from(BUCKET).remove([b.file_path]);
+      fields.file_path = null;
+      localFiles.set(b.id, f);
+    }
+    ebookCache.delete(b.id);
+    const updated = await patch('books', b.id, fields);
+    const result = await indexBook(updated, f, prog, { makeCover, pre });
     prog.close();
-    if (result === 'no_text') toast('File tersimpan, tetapi teksnya tidak terbaca (kemungkinan hasil scan).', 'bad');
-    else toast('File tersimpan; isinya kini bisa dicari di menu Cari Isi.', 'ok');
+    if (result.status === 'no_text') toast(`${store ? 'File tersimpan' : 'File terbaca'}, tetapi teksnya tidak terbaca (kemungkinan hasil scan).`, 'bad');
+    else toast(store ? 'File tersimpan; isinya kini bisa dicari di menu Cari Isi.' : 'Teks diambil (file tidak disimpan); isinya kini bisa dicari.', 'ok');
+    renderMain();
+    await offerTocImport(book(b.id), result);
   } catch (e) {
     prog.close();
     await sb.from('books').update({ text_status: 'error' }).eq('id', b.id);
@@ -1189,11 +1375,37 @@ function makeChunks(pages, size = 1800) {
   push();
   return chunks;
 }
-async function indexBook(b, f, prog, { makeCover = false } = {}) {
+// Daftar isi PDF (bookmark/outline) -> [{title, loc, level}]
+async function pdfOutline(doc) {
+  let outline = null;
+  try { outline = await doc.getOutline(); } catch { return []; }
+  if (!outline || !outline.length) return [];
+  const res = [];
+  const pageOf = async (dest) => {
+    try {
+      const d = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+      if (!d || !d[0]) return null;
+      const idx = typeof d[0] === 'number' ? d[0] : await doc.getPageIndex(d[0]);
+      return idx + 1;
+    } catch { return null; }
+  };
+  const walk = async (items, level) => {
+    for (const it of items) {
+      if (res.length >= 300) return;
+      res.push({ title: String(it.title || '').trim(), loc: await pageOf(it.dest), level });
+      if (level < 1 && it.items?.length) await walk(it.items, level + 1);
+    }
+  };
+  await walk(outline, 0);
+  return res.filter((x) => x.title);
+}
+async function indexBook(b, f, prog, { makeCover = false, pre = null } = {}) {
   await patch('books', b.id, { text_status: 'processing' });
-  const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || b.file_name || '');
+  const kind = fileKind(f.name || b.file_name, f.type);
   let pages;
-  if (isPdf) {
+  let toc = [];
+  let pageCount = null;
+  if (kind === 'pdf') {
     prog?.set('Menyiapkan pembaca PDF…', 0.1);
     const doc = await openPdf(f);
     try {
@@ -1201,8 +1413,20 @@ async function indexBook(b, f, prog, { makeCover = false } = {}) {
         prog?.set('Membuat gambar sampul dari halaman 1…', 0.12);
         try { await saveCover(b, await renderPdfPage(doc, 1)); } catch (e) { console.warn('Sampul gagal dibuat', e); }
       }
+      toc = await pdfOutline(doc);
       pages = await pdfPages(doc, prog);
+      pageCount = pages.length;
     } finally { await doc.destroy(); }
+  } else if (kind === 'epub' || kind === 'mobi') {
+    prog?.set('Membaca e-book…', 0.15);
+    const eb = pre || await parseEbook(f, kind);
+    ebookCache.set(b.id, eb);
+    if (makeCover && eb.cover) {
+      prog?.set('Menyimpan sampul e-book…', 0.25);
+      try { await saveCover(b, await downscaleImage(eb.cover)); } catch (e) { console.warn('Sampul gagal dibuat', e); }
+    }
+    pages = eb.sections.map((sec, i) => ({ page: i + 1, text: sec.text || '' }));
+    toc = eb.toc.map((t) => ({ title: t.title, loc: t.section + 1, level: t.level || 0 }));
   } else {
     const text = await f.text();
     pages = [];
@@ -1211,9 +1435,9 @@ async function indexBook(b, f, prog, { makeCover = false } = {}) {
   const totalChars = pages.reduce((n, p) => n + p.text.length, 0);
   const { error: delErr } = await sb.from('book_chunks').delete().eq('book_id', b.id);
   if (delErr) throw delErr;
-  if (totalChars < Math.max(300, pages.length * 80)) {
-    await patch('books', b.id, { text_status: 'no_text', page_count: isPdf ? pages.length : null });
-    return 'no_text';
+  if (totalChars < (kind === 'pdf' ? Math.max(300, pages.length * 80) : 200)) {
+    await patch('books', b.id, { text_status: 'no_text', page_count: pageCount });
+    return { status: 'no_text', toc, kind, pageCount };
   }
   const chunks = makeChunks(pages);
   const BATCH = 150;
@@ -1223,19 +1447,22 @@ async function indexBook(b, f, prog, { makeCover = false } = {}) {
     if (error) throw error;
     prog?.set(`Menyimpan potongan teks ${Math.min(i + BATCH, chunks.length)} dari ${chunks.length}…`, 0.7 + 0.3 * ((i + BATCH) / chunks.length));
   }
-  await patch('books', b.id, { text_status: 'ok', page_count: isPdf ? pages.length : null });
-  return 'ok';
+  await patch('books', b.id, { text_status: 'ok', page_count: pageCount });
+  return { status: 'ok', toc, kind, pageCount };
 }
 async function reprocessBook(b) {
+  const f = await getBookFile(b);
+  if (!f) return;
   const prog = progressModal('Memproses ulang teks');
   try {
-    prog.set('Mengambil file…', 0.05);
-    const { data, error } = await sb.storage.from(BUCKET).download(b.file_path);
-    if (error) throw error;
-    const f = new File([data], b.file_name || 'file', { type: data.type });
-    const r = await indexBook(b, f, prog, { makeCover: !book(b.id)?.cover_path });
+    prog.set('Membaca file…', 0.05);
+    ebookCache.delete(b.id);
+    if (hasSchema('books') && !b.file_kind) await patch('books', b.id, { file_kind: fileKind(f.name, f.type) });
+    const r = await indexBook(book(b.id), f, prog, { makeCover: !book(b.id)?.cover_path });
     prog.close();
-    toast(r === 'no_text' ? 'Teks tetap tidak terbaca (kemungkinan hasil scan).' : 'Teks siap; isinya kini bisa dicari.', r === 'no_text' ? 'bad' : 'ok');
+    toast(r.status === 'no_text' ? 'Teks tetap tidak terbaca (kemungkinan hasil scan).' : 'Teks siap; isinya kini bisa dicari.', r.status === 'no_text' ? 'bad' : 'ok');
+    renderMain();
+    await offerTocImport(book(b.id), r);
   } catch (e) {
     prog.close();
     await sb.from('books').update({ text_status: 'error' }).eq('id', b.id);
@@ -1245,16 +1472,18 @@ async function reprocessBook(b) {
 }
 
 function textNotice(b) {
-  if (!b.file_path) {
-    return h('div', { class: 'notice' }, AI() ? 'Belum ada file. Anda tetap bisa menulis catatan; diskusi akan memakai catatan ini saja. ' : 'Belum ada file. Anda tetap bisa menulis catatan di bawah. ',
-      h('button', { class: 'btn small', onclick: () => bookModal(b) }, 'Unggah file'));
+  if (!hasFile(b)) {
+    return h('div', { class: 'notice' }, AI() ? 'Belum ada file. Anda tetap bisa menulis catatan; diskusi akan memakai catatan ini saja. ' : 'Belum ada file. Anda tetap bisa menulis catatan dan daftar bab di bawah. ',
+      h('button', { class: 'btn small', onclick: () => bookModal(b) }, 'Tambahkan file'));
   }
   const pagesNote = b.page_count ? ` (${b.page_count} halaman)` : '';
+  const notStored = !b.file_path ? ' File tidak disimpan di vault: tombol "Buka" memakai tautan Drive atau meminta Anda memilih file dari perangkat.' : '';
   switch (b.text_status) {
     case 'ok':
-      return h('div', { class: 'notice ok' }, b.page_count
+      return h('div', { class: 'notice ok' }, (b.page_count
         ? `Teks terbaca${pagesNote}: isi bacaan ini bisa dicari lewat menu "Cari Isi". Nomor halaman hasil pencarian adalah urutan halaman file PDF, belum tentu sama dengan nomor halaman cetak.`
-        : 'Teks terbaca: isi bacaan ini bisa dicari lewat menu "Cari Isi". File teks tidak punya nomor halaman, jadi hasilnya ditandai per "bagian".');
+        : isEbook(b) ? 'Teks terbaca: isi e-book ini bisa dicari lewat menu "Cari Isi". E-book tidak punya nomor halaman tetap, jadi hasilnya ditandai per "bagian" (bab/berkas di dalam e-book).'
+          : 'Teks terbaca: isi bacaan ini bisa dicari lewat menu "Cari Isi". File teks tidak punya nomor halaman, jadi hasilnya ditandai per "bagian".') + notStored);
     case 'no_text':
       return h('div', { class: 'notice' }, 'File ini tampaknya hasil scan (gambar), jadi isinya tidak bisa dicari. Catatan tetap bisa ditulis. Solusi: jalankan OCR dulu (mis. Adobe Acrobat, atau situs OCR PDF), lalu ganti file lewat "Ubah identitas".');
     case 'processing':
@@ -1340,8 +1569,10 @@ function viewBook(b) {
           h('div', { class: 'row', style: { gap: '.3rem', marginTop: '.5rem' } }, (b.theme_ids || []).map(theme).filter(Boolean).map(themeChip))),
         h('div', { class: 'row' },
           h('button', { class: 'btn', onclick: () => bookModal(b) }, 'Ubah identitas'),
-          b.file_path ? h('button', { class: 'btn primary', onclick: () => run(() => openFileAtPage(b, null)) }, 'Buka file') : null,
-          b.file_path ? h('button', { class: 'btn', onclick: () => run(() => reprocessBook(b)) }, 'Proses ulang teks') : null,
+          hasFile(b) ? h('button', { class: 'btn primary', onclick: () => run(() => openBookAt(b, null)) }, isEbook(b) ? 'Baca e-book' : 'Buka file') : null,
+          b.file_link ? h('a', { class: 'btn', href: b.file_link, target: '_blank', rel: 'noopener noreferrer' }, 'Buka di Drive') : null,
+          hasFile(b) ? h('button', { class: 'btn', onclick: () => run(() => reprocessBook(b)) }, 'Proses ulang teks') : null,
+          h('button', { class: 'btn', onclick: () => risModal({ bookIds: [b.id] }) }, 'Ekspor RIS'),
           h('button', { class: 'btn', onclick: () => exportModal({ bookId: b.id }) }, 'Ekspor catatan'),
           AI() ? h('button', { class: 'btn', onclick: () => newConversation({ book_ids: [b.id], title: `Diskusi: ${b.title}` }) }, 'Diskusikan') : null,
           h('button', {
@@ -1351,6 +1582,8 @@ function viewBook(b) {
               const files = [b.file_path, b.cover_path].filter(Boolean);
               if (files.length) await sb.storage.from(BUCKET).remove(files);
               await removeRow('books', b.id);
+              S.chapters = S.chapters.filter((c) => c.book_id !== b.id);
+              ebookCache.delete(b.id); localFiles.delete(b.id);
               go('perpustakaan', { bookId: null });
             }, ''),
           }, 'Hapus')),
@@ -1358,9 +1591,10 @@ function viewBook(b) {
           b.reading_status === 'selesai' ? [h('span', { class: 'small muted' }, 'selesai pada'),
             h('input', { type: 'date', value: b.finished_at || '', style: { maxWidth: '170px' }, title: 'Tanggal selesai dibaca (dipakai untuk hitungan per tahun/bulan)',
               onchange: (e) => run(async () => { await patch('books', b.id, { finished_at: emptyToNull(e.target.value) }); }, 'Tanggal disimpan') })] : null,
-          b.file_name ? h('span', { class: 'small muted' }, `File: ${b.file_name}`) : null),
+          b.file_name ? h('span', { class: 'small muted' }, `File: ${b.file_name}${b.file_path ? '' : ' (tidak disimpan di vault)'}`) : null),
         textNotice(b))),
     identityCard(b),
+    chaptersCard(b),
     h('div', { class: 'card' },
       h('div', { class: 'row between', style: { marginBottom: '.8rem' } }, h('h2', { style: { margin: 0 } }, 'Catatan bacaan'), saveState),
       h('div', { class: 'notes-grid' }, fields.map(([key, label, ph, cls]) => {
@@ -1371,6 +1605,249 @@ function viewBook(b) {
       })),
       h('p', { class: 'small muted', style: { marginTop: '.7rem', marginBottom: 0 } }, AI() ? 'Catatan tersimpan otomatis. Saat berdiskusi, Claude membaca catatan ini bersama potongan teks bukunya.' : 'Catatan tersimpan otomatis.')),
   ];
+}
+
+// ---------------------------------------------------------------------
+//  BAB / BAGIAN BACAAN
+// ---------------------------------------------------------------------
+function chaptersOf(id) {
+  return S.chapters.filter((c) => c.book_id === id).sort((a, c) => (a.idx ?? 0) - (c.idx ?? 0) || String(a.created_at).localeCompare(String(c.created_at)));
+}
+function chapterProgress(id) { const l = chaptersOf(id); return { n: l.length, done: l.filter((c) => c.status === 'selesai').length, reading: l.filter((c) => c.status === 'sedang').length }; }
+function chapterBadge(b) {
+  const { n, done } = chapterProgress(b.id);
+  return n ? h('span', { class: `badge ${done === n ? 'ok' : ''}`, title: 'Bab selesai dibaca' }, `${done}/${n} bab`) : null;
+}
+// Bab yang memuat lokasi tertentu (halaman PDF / bagian e-book), berdasar kolom "lokasi di file".
+function chapterAt(b, loc) {
+  if (loc == null) return null;
+  const list = chaptersOf(b.id).filter((c) => c.loc != null).sort((a, c) => a.loc - c.loc);
+  let hit = null;
+  for (const c of list) { if (c.loc <= loc) hit = c; else break; }
+  return hit;
+}
+function chapterHasNotes(c) { return CH_NOTE_FIELDS.some(([k]) => c[k] && String(c[k]).trim()); }
+
+function chaptersCard(b) {
+  if (!hasSchema('chapters')) {
+    return h('div', { class: 'card', style: { marginBottom: '1.2rem' } }, h('h2', { style: { marginTop: 0 } }, 'Bab / bagian'),
+      h('div', { class: 'notice' }, 'Fitur daftar bab belum aktif. Jalankan ulang file supabase.sql di Supabase (SQL Editor → Run), lalu muat ulang halaman.'));
+  }
+  const list = chaptersOf(b.id);
+  const { n, done } = chapterProgress(b.id);
+  const canToc = hasFile(b) && ['pdf', 'epub', 'mobi'].includes(bookKind(b));
+  return h('div', { class: 'card chapters', style: { marginBottom: '1.2rem' } },
+    h('div', { class: 'row between', style: { marginBottom: '.7rem', alignItems: 'flex-start' } },
+      h('div', null, h('h2', { style: { margin: 0 } }, 'Bab / bagian'),
+        h('p', { class: 'small muted', style: { margin: '.2rem 0 0' } }, n ? `${done} dari ${n} bab selesai dibaca` : 'Daftar bab beserta isi ringkas dan status bacanya — berguna bila hanya membaca bab tertentu, atau untuk antologi/kumpulan artikel.')),
+      h('div', { class: 'row' },
+        canToc ? h('button', { class: 'btn small', title: 'Ambil daftar bab dari daftar isi (bookmark) file', onclick: () => run(() => importTocFromFile(b)) }, 'Ambil dari daftar isi') : null,
+        h('button', { class: 'btn small', onclick: () => bulkChaptersModal(b) }, 'Tambah beberapa'),
+        h('button', { class: 'btn small primary', onclick: () => chapterModal(b, null) }, '+ Bab'))),
+    n ? h('div', { class: 'progress ch-progress', title: `${Math.round((done / n) * 100)}% bab selesai` }, h('div', { style: { width: `${Math.round((done / n) * 100)}%` } })) : null,
+    n ? h('div', { class: 'ch-list' }, list.map((c, i) => chapterRow(b, c, i, list)))
+      : h('div', { class: 'empty small' }, canToc ? 'Belum ada daftar bab. Klik "Ambil dari daftar isi" atau tambahkan manual.' : 'Belum ada daftar bab.'));
+}
+function chapterRow(b, c, i, list) {
+  const st = selectEl(CH_STATUS, c.status || 'belum', {
+    class: `ch-status s-${c.status || 'belum'}`, 'aria-label': `Status bab ${c.title}`,
+    onchange: (e) => run(() => setChapterStatus(b, c, e.target.value)),
+  });
+  const sub = [c.author, c.pages ? `hlm. ${c.pages}` : null, c.status === 'selesai' && c.finished_at ? `selesai ${fmtDate(c.finished_at)}` : null].filter(Boolean).join(' · ');
+  return h('div', { class: `ch-row s-${c.status || 'belum'}` },
+    h('span', { class: 'ch-no' }, String(i + 1)),
+    h('div', { class: 'grow', style: { minWidth: 0 } },
+      h('button', { class: 'ch-title', title: 'Buka isi & catatan bab', onclick: () => chapterModal(b, c) }, c.title || '(tanpa judul)'),
+      sub ? h('div', { class: 'small muted' }, sub) : null,
+      c.summary ? h('div', { class: 'small ch-sum' }, c.summary.length > 240 ? `${c.summary.slice(0, 240)}…` : c.summary) : null),
+    chapterHasNotes(c) ? h('span', { class: 'badge ok', title: 'Bab ini punya catatan' }, 'catatan') : null,
+    st,
+    c.loc != null && hasFile(b) ? h('button', { class: 'btn small', title: `Buka file di ${locLabel(b, c.loc)}`, onclick: () => run(() => openBookAt(b, c.loc)) }, 'Buka') : null,
+    h('div', { class: 'ch-move' },
+      h('button', { class: 'btn small ghost', title: 'Pindah ke atas', disabled: i === 0, onclick: () => run(() => moveChapter(list, i, -1)) }, '↑'),
+      h('button', { class: 'btn small ghost', title: 'Pindah ke bawah', disabled: i === list.length - 1, onclick: () => run(() => moveChapter(list, i, 1)) }, '↓')));
+}
+async function setChapterStatus(b, c, status) {
+  await patch('chapters', c.id, { status, finished_at: status === 'selesai' ? (c.finished_at || todayKey()) : null, updated_at: new Date().toISOString() });
+  const cur = book(b.id);
+  const { n, done } = chapterProgress(b.id);
+  if (status !== 'belum' && cur.reading_status === 'belum') {
+    await patch('books', b.id, readingFields(cur, 'sedang'));
+    toast('Status bacaan ikut menjadi "Sedang dibaca".', 'ok');
+  }
+  renderMain();
+  if (status === 'selesai' && n && done === n && book(b.id).reading_status !== 'selesai'
+    && await confirmDialog(`Semua ${n} bab "${cur.title}" sudah selesai. Tandai bacaan ini "Selesai" juga?`, 'Tandai selesai')) {
+    await patch('books', b.id, readingFields(book(b.id), 'selesai'));
+    toast('Bacaan ditandai selesai.', 'ok');
+    renderMain();
+  }
+}
+async function moveChapter(list, i, d) {
+  const j = i + d;
+  if (j < 0 || j >= list.length) return;
+  const order = [...list];
+  [order[i], order[j]] = [order[j], order[i]];
+  for (let k = 0; k < order.length; k++) if (order[k].idx !== k) await patch('chapters', order[k].id, { idx: k });
+  renderMain();
+}
+function nextIdx(bookId) { return chaptersOf(bookId).reduce((m, c) => Math.max(m, (c.idx ?? 0) + 1), 0); }
+async function insertChapters(b, items) {
+  if (!items.length) return [];
+  const start = nextIdx(b.id);
+  const rows = items.map((x, i) => ({ book_id: b.id, idx: start + i, title: String(x.title || '').slice(0, 300), author: x.author || '', pages: x.pages || '', loc: x.loc ?? null, status: 'belum' }));
+  const out = [];
+  for (let i = 0; i < rows.length; i += 100) {
+    const { data, error } = await sb.from('chapters').insert(rows.slice(i, i + 100)).select();
+    if (error) throw error;
+    S.chapters.push(...(data || []));
+    out.push(...(data || []));
+  }
+  return out;
+}
+function chapterModal(b, c) {
+  const isNew = !c;
+  const title = h('input', { type: 'text', value: c?.title || '' });
+  const author = h('input', { type: 'text', value: c?.author || '', placeholder: 'isi bila berbeda dari penulis buku (antologi)' });
+  const pages = h('input', { type: 'text', value: c?.pages || '', placeholder: 'mis. 45–78' });
+  const loc = h('input', { type: 'number', min: '1', value: c?.loc ?? '', placeholder: isEbook(b) ? 'nomor bagian' : 'halaman PDF', style: { maxWidth: '150px' } });
+  const status = selectEl(CH_STATUS, c?.status || 'belum');
+  const tas = {};
+  const notes = h('div', { class: 'notes-grid ch-notes' }, CH_NOTE_FIELDS.map(([k, l]) => {
+    const ta = h('textarea', { rows: k === 'summary' ? 4 : 3, placeholder: k === 'summary' ? 'Bab ini membahas apa saja? Konsep, kasus, sumber yang dipakai…' : '' });
+    ta.value = c?.[k] || '';
+    tas[k] = ta;
+    return h('label', { class: `field ${k === 'summary' || k === 'critique' ? 'full' : ''}` }, h('span', null, l), ta);
+  }));
+  const collect = () => ({
+    title: title.value.trim(), author: author.value.trim(), pages: pages.value.trim(), loc: loc.value ? Math.max(1, parseInt(loc.value, 10) || 1) : null,
+    ...Object.fromEntries(Object.entries(tas).map(([k, el]) => [k, el.value])), updated_at: new Date().toISOString(),
+  });
+  const actions = [];
+  if (!isNew) {
+    actions.push({
+      label: 'Hapus', kind: 'danger', left: true, onClick: async () => {
+        if (!(await confirmDialog(`Hapus bab "${c.title}" beserta catatannya?`))) return true;
+        await removeRow('chapters', c.id);
+        renderMain();
+        return false;
+      },
+    });
+    actions.push({
+      label: 'Ekspor catatan bab', left: true, onClick: () => {
+        const cur = { ...c, ...collect() };
+        downloadBlob(new Blob([chapterNoteMarkdown(b, cur)], { type: 'text/markdown;charset=utf-8' }), `${fileTitle(`${b.title} - ${cur.title || 'bab'}`)}.md`);
+        return true;
+      },
+    });
+  }
+  actions.push({ label: 'Batal' }, {
+    label: 'Simpan', kind: 'primary', onClick: async () => {
+      const v = collect();
+      if (!v.title) { toast('Isi judul bab.', 'bad'); return true; }
+      if (isNew) {
+        const [row] = await insertChapters(b, [v]);
+        if (CH_NOTE_FIELDS.some(([k]) => v[k])) await patch('chapters', row.id, v);
+        if (status.value !== 'belum') { await setChapterStatus(b, S.chapters.find((x) => x.id === row.id), status.value); return false; }
+      } else {
+        const changed = (c.status || 'belum') !== status.value;
+        await patch('chapters', c.id, v);
+        if (changed) { await setChapterStatus(b, S.chapters.find((x) => x.id === c.id), status.value); return false; }
+      }
+      renderMain();
+      return false;
+    },
+  });
+  openModal(isNew ? 'Tambah bab' : 'Bab & catatannya', h('div', { class: 'stack' },
+    field('Judul bab / artikel', title),
+    h('div', { class: 'row' }, field('Penulis bab', author), field('Halaman cetak', pages)),
+    h('div', { class: 'row' },
+      hasFile(b) ? field(isEbook(b) ? 'Lokasi di e-book (bagian ke-)' : 'Lokasi di file (halaman PDF ke-)', loc, 'Untuk tombol "Buka" dan menandai bab pada hasil Cari Isi.') : null,
+      field('Status baca', status)),
+    notes), actions, { noFocus: !isNew });
+}
+function bulkChaptersModal(b) {
+  const ta = h('textarea', { rows: 10, placeholder: 'Satu bab per baris. Boleh ditambah penulis dan halaman dengan tanda |\n\nPendahuluan\nBab 1: Kolonialitas dan Modernitas | Walter Mignolo | 1–34\nBab 2: … | | 35–60' });
+  openModal('Tambah beberapa bab sekaligus', h('div', { class: 'stack' }, ta,
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'Format: Judul | Penulis | Halaman cetak. Penulis dan halaman boleh dikosongkan. Bab ditambahkan di akhir daftar.')), [
+    { label: 'Batal' },
+    {
+      label: 'Tambahkan', kind: 'primary', onClick: async () => {
+        const items = ta.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+          const [t, a, p] = l.split('|').map((x) => (x || '').trim());
+          return { title: t.replace(/^[-*•]\s*/, ''), author: a || '', pages: p || '' };
+        }).filter((x) => x.title);
+        if (!items.length) { toast('Belum ada baris bab.', 'bad'); return true; }
+        await insertChapters(b, items);
+        toast(`${items.length} bab ditambahkan.`, 'ok');
+        renderMain();
+        return false;
+      },
+    }]);
+}
+// Daftar isi file -> calon daftar bab (level teratas; turun satu tingkat bila level atas terlalu sedikit)
+function chaptersFromToc(toc, kind, pageCount) {
+  let items = toc.filter((t) => (t.level || 0) === 0);
+  if (items.length < 3 && toc.some((t) => (t.level || 0) === 1)) items = toc.filter((t) => (t.level || 0) <= 1);
+  const seen = new Set();
+  items = items.filter((t) => { const k = `${t.title}|${t.loc}`; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 200);
+  return items.map((t, i) => {
+    let pages = '';
+    if (kind === 'pdf' && t.loc) {
+      const next = items.slice(i + 1).find((x) => x.loc && x.loc > t.loc);
+      const end = next ? next.loc - 1 : pageCount;
+      pages = end && end > t.loc ? `${t.loc}–${end}` : String(t.loc);
+    }
+    return { title: t.title, loc: t.loc ?? null, pages: '', fileRange: pages };
+  });
+}
+async function offerTocImport(b, result) {
+  if (!b || !hasSchema('chapters') || !result?.toc?.length || chaptersOf(b.id).length) return;
+  const items = chaptersFromToc(result.toc, result.kind, result.pageCount);
+  if (items.length < 2) return;
+  if (await confirmDialog(`Daftar isi file berisi ${items.length} bab/bagian (mis. "${items[0].title}"). Jadikan daftar bab bacaan ini? Anda tetap bisa mengubah, menghapus, atau menambah bab sesudahnya.`, 'Jadikan daftar bab')) {
+    await run(async () => { await insertChapters(b, items); renderMain(); }, `${items.length} bab ditambahkan.`);
+  }
+}
+async function importTocFromFile(b) {
+  const f = await getBookFile(b);
+  if (!f) return;
+  const kind = fileKind(f.name, f.type);
+  let toc = [];
+  let pageCount = null;
+  const prog = progressModal('Membaca daftar isi');
+  try {
+    prog.set('Membaca file…', 0.4);
+    if (kind === 'pdf') {
+      const doc = await openPdf(f);
+      try { toc = await pdfOutline(doc); pageCount = doc.numPages; } finally { await doc.destroy(); }
+    } else if (kind === 'epub' || kind === 'mobi') {
+      const eb = ebookCache.get(b.id) || await parseEbook(f, kind);
+      ebookCache.set(b.id, eb);
+      toc = eb.toc.map((t) => ({ title: t.title, loc: t.section + 1, level: t.level || 0 }));
+    }
+  } finally { prog.close(); }
+  const items = chaptersFromToc(toc, kind, pageCount);
+  if (!items.length) {
+    toast(kind === 'pdf' ? 'PDF ini tidak punya daftar isi digital (bookmark). Tambahkan bab manual lewat "Tambah beberapa".' : 'Daftar isi tidak ditemukan di file ini.', 'bad');
+    return;
+  }
+  const existing = chaptersOf(b.id).length;
+  let mode = 'add';
+  if (existing) {
+    mode = await choiceDialog(`Ditemukan ${items.length} entri daftar isi. Bacaan ini sudah punya ${existing} bab.`, [['add', 'Tambahkan di akhir'], ['replace', 'Ganti daftar lama']],
+      '"Ganti daftar lama" menghapus bab yang ada beserta catatan per babnya.');
+    if (!mode) return;
+    if (mode === 'replace' && !(await confirmDialog(`Hapus ${existing} bab lama beserta catatannya, lalu ganti dengan ${items.length} bab dari daftar isi?`, 'Ganti'))) return;
+  } else if (!(await confirmDialog(`Tambahkan ${items.length} bab dari daftar isi (mis. "${items[0].title}")?`, 'Tambahkan'))) return;
+  if (mode === 'replace') {
+    const { error } = await sb.from('chapters').delete().eq('book_id', b.id);
+    if (error) throw error;
+    S.chapters = S.chapters.filter((c) => c.book_id !== b.id);
+  }
+  await insertChapters(b, items);
+  toast(`${items.length} bab ditambahkan.`, 'ok');
+  renderMain();
 }
 
 // ---------------------------------------------------------------------
@@ -1387,6 +1864,108 @@ async function openFileAtPage(b, page) {
   const url = data.signedUrl + (page ? `#page=${page}` : '');
   if (w) w.location.href = url; else location.href = url;
 }
+// Membuka bacaan di lokasi tertentu (halaman PDF atau bagian e-book), tersimpan di vault atau tidak.
+async function openBookAt(b, loc) {
+  const kind = bookKind(b);
+  const ebook = kind === 'epub' || kind === 'mobi';
+  if (!b.file_path && b.file_link && !localFiles.has(b.id) && !(ebook && ebookCache.has(b.id))) {
+    const hint = ebook
+      ? `Google Drive tidak bisa menampilkan ${kind.toUpperCase()} dengan baik. Untuk membacanya di sini${loc ? ` langsung di bagian ${loc}` : ''}, pilih file dari perangkat (unduh dulu dari Drive bila perlu).`
+      : loc && kind === 'pdf' ? `Tautan Drive tidak bisa langsung melompat ke halaman ${loc}; gulir manual ke halaman itu. Bila memilih file dari perangkat, PDF langsung terbuka di halaman ${loc}.` : null;
+    const choice = await choiceDialog(`File "${b.file_name || b.title}" tidak disimpan di vault.`, [
+      ['drive', 'Buka tautan Drive'], ['local', 'Pilih file dari perangkat']], hint);
+    if (!choice) return;
+    if (choice === 'drive') { window.open(b.file_link, '_blank', 'noopener'); return; }
+    if (ebook) { const f = await pickLocalFile(b); if (!f) return; localFiles.set(b.id, f); }
+  }
+  if (ebook) { await openReader(b, loc || 1); return; }
+  if (b.file_path) { await openFileAtPage(b, kind === 'pdf' ? loc : null); return; }
+  const f = await getBookFile(b);
+  if (!f) return;
+  showFileViewer(b, f, kind === 'pdf' ? loc : null);
+}
+function choiceDialog(message, options, hint) {
+  return new Promise((resolve) => {
+    let answered = false;
+    const m = openModal('Buka file', h('div', { class: 'stack' }, h('p', { style: { margin: 0 } }, message), hint ? h('p', { class: 'small muted', style: { margin: 0 } }, hint) : null), [
+      { label: 'Batal', onClick: () => { answered = true; resolve(null); } },
+      ...options.map(([v, l], i) => ({ label: l, kind: i === options.length - 1 ? 'primary' : '', onClick: () => { answered = true; resolve(v); } }))], { noFocus: true });
+    const obs = new MutationObserver(() => { if (!document.body.contains(m.box)) { obs.disconnect(); if (!answered) resolve(null); } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+function readerShell(b, headExtra, body, onClose) {
+  const ov = h('div', { class: 'reader-ov', role: 'dialog', 'aria-modal': 'true' });
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); onClose?.(); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); ov.dispatchEvent(new CustomEvent('rkey', { detail: e })); };
+  document.addEventListener('keydown', onKey);
+  setKids(ov, h('div', { class: 'reader-head' },
+    h('div', { class: 'reader-title' }, h('strong', null, b.title), h('span', { class: 'small muted' }, [b.author, b.file_name].filter(Boolean).join(' · '))),
+    headExtra,
+    h('button', { class: 'btn small', onclick: close }, 'Tutup ✕')), body);
+  document.body.append(ov);
+  return { ov, close };
+}
+// PDF/TXT dari perangkat ditampilkan di dalam situs (tanpa pop-up), langsung ke halaman yang diminta.
+function showFileViewer(b, f, page) {
+  const url = URL.createObjectURL(f);
+  const isPdf = fileKind(f.name, f.type) === 'pdf';
+  const frame = h('iframe', { class: 'reader-frame', title: b.title, src: url + (isPdf && page ? `#page=${page}` : '') });
+  readerShell(b, isPdf && page ? h('span', { class: 'badge' }, `hlm. ${page}`) : null, frame, () => setTimeout(() => URL.revokeObjectURL(url), 2000));
+}
+async function openReader(b, loc = 1) {
+  let eb = ebookCache.get(b.id);
+  if (!eb) {
+    const f = await getBookFile(b);
+    if (!f) return;
+    const prog = progressModal('Membuka e-book');
+    try {
+      prog.set('Membaca e-book…', 0.5);
+      eb = await parseEbook(f, fileKind(f.name, f.type) === 'mobi' || bookKind(b) === 'mobi' ? 'mobi' : 'epub');
+      ebookCache.set(b.id, eb);
+    } finally { prog.close(); }
+  }
+  showReader(b, eb, Math.max(0, (Number(loc) || 1) - 1));
+}
+let readerFont = 1;
+function showReader(b, eb, start) {
+  const body = h('article', { class: 'reader-text' });
+  const pos = h('span', { class: 'small muted reader-pos' });
+  const toc = h('nav', { class: 'reader-toc' },
+    h('div', { class: 'eyebrow' }, 'Daftar isi'),
+    (eb.toc.length ? eb.toc : eb.sections.map((sec, i) => ({ title: sec.title || `Bagian ${i + 1}`, section: i, level: 0 })))
+      .map((t) => h('button', { 'data-s': String(t.section), style: { paddingLeft: `${0.6 + (t.level || 0) * 0.9}rem` }, onclick: () => show(t.section) }, t.title)));
+  let cur = start;
+  const applyFont = () => { body.style.fontSize = `${readerFont}rem`; };
+  async function show(i) {
+    cur = Math.max(0, Math.min(eb.sections.length - 1, i));
+    pos.textContent = `Bagian ${cur + 1} dari ${eb.sections.length}`;
+    setKids(body, h('p', { class: 'muted' }, 'Memuat…'));
+    try { setKids(body, await eb.render(cur)); } catch (e) { setKids(body, h('div', { class: 'notice bad' }, errMsg(e))); }
+    body.parentElement && (body.parentElement.scrollTop = 0);
+    let activeBtn = null;
+    toc.querySelectorAll('button').forEach((x) => { const on = Number(x.dataset.s) === cur; x.classList.toggle('active', on); if (on && !activeBtn) activeBtn = x; });
+    activeBtn?.scrollIntoView({ block: 'nearest' });
+  }
+  body.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-section]');
+    if (a) { e.preventDefault(); show(Number(a.dataset.section)); }
+  });
+  const head = h('div', { class: 'row reader-tools' },
+    h('button', { class: 'btn small', title: 'Bagian sebelumnya (←)', onclick: () => show(cur - 1) }, '‹'), pos,
+    h('button', { class: 'btn small', title: 'Bagian berikutnya (→)', onclick: () => show(cur + 1) }, '›'),
+    h('button', { class: 'btn small ghost', title: 'Perkecil huruf', onclick: () => { readerFont = Math.max(0.8, readerFont - 0.1); applyFont(); } }, 'A−'),
+    h('button', { class: 'btn small ghost', title: 'Perbesar huruf', onclick: () => { readerFont = Math.min(1.6, readerFont + 0.1); applyFont(); } }, 'A+'));
+  const { ov } = readerShell(b, head, h('div', { class: 'reader-main' }, toc, h('div', { class: 'reader-scroll' }, body)));
+  ov.addEventListener('rkey', (ev) => {
+    const e = ev.detail;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    if (e.key === 'ArrowRight') show(cur + 1);
+    if (e.key === 'ArrowLeft') show(cur - 1);
+  });
+  applyFont();
+  show(start);
+}
 function viewCari() {
   const input = h('input', { type: 'search', value: S.searchQuery, placeholder: 'mis. delinking   atau   "late antiquity"   atau   gender -barat', style: { flex: '1', minWidth: '220px' } });
   const scope = h('select', { value: S.searchScope, style: { maxWidth: '240px' } },
@@ -1395,7 +1974,7 @@ function viewCari() {
   const results = h('div', { class: 'stack' });
   const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Cari');
   const withText = S.books.filter((b) => b.text_status === 'ok');
-  const withoutText = S.books.filter((b) => b.file_path && b.text_status !== 'ok');
+  const withoutText = S.books.filter((b) => hasFile(b) && b.text_status !== 'ok');
 
   const doSearch = async () => {
     const q = input.value.trim();
@@ -1429,9 +2008,9 @@ function viewCari() {
                 h('div', { class: 'small muted' }, [b.author, b.year].filter(Boolean).join(' · '))),
               h('span', { class: 'badge' }, `${list.length} hasil`)),
             h('div', { class: 'list' }, list.map((x) => h('div', { class: 'item' },
-              h('span', { class: 'badge', style: { minWidth: '62px', textAlign: 'center' } }, x.page_from == null ? `bag. ${x.chunk_index + 1}` : x.page_to && x.page_to !== x.page_from ? `hlm. ${x.page_from}–${x.page_to}` : `hlm. ${x.page_from}`),
-              h('div', { class: 'grow small', style: { lineHeight: 1.6 } }, highlight(x.snippet)),
-              x.page_from != null ? h('button', { class: 'btn small', title: 'Buka PDF di halaman ini', onclick: () => run(() => openFileAtPage(b, x.page_from)) }, 'Buka') : null))));
+              h('span', { class: 'badge', style: { minWidth: '62px', textAlign: 'center' } }, x.page_from == null ? `bag. ${x.chunk_index + 1}` : locLabel(b, x.page_from, x.page_to)),
+              h('div', { class: 'grow small', style: { lineHeight: 1.6 } }, highlight(x.snippet), chapterAt(b, x.page_from) ? h('div', { class: 'muted', style: { fontSize: '.78rem' } }, `Bab: ${chapterAt(b, x.page_from).title}`) : null),
+              x.page_from != null && hasFile(b) ? h('button', { class: 'btn small', title: b.file_path ? 'Buka di lokasi ini' : 'File tidak disimpan di vault: buka lewat Drive atau pilih file dari perangkat', onclick: () => run(() => openBookAt(b, x.page_from)) }, 'Buka') : null))));
         }));
     } catch (e) {
       console.error(e);
@@ -1444,7 +2023,7 @@ function viewCari() {
 
   return [
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Cari Isi Bacaan'),
-      h('p', { class: 'muted' }, `Mencari kata atau frasa di dalam teks ${withText.length} bacaan yang sudah terbaca.`))),
+      h('p', { class: 'muted' }, `Mencari kata atau frasa di dalam teks ${withText.length} bacaan yang sudah terbaca — termasuk file yang tidak disimpan di vault (mis. tetap di Google Drive), selama teksnya sudah diambil.`))),
     h('div', { class: 'card stack' }, form,
       h('details', { class: 'small muted' }, h('summary', null, 'Cara menulis pencarian'),
         h('ul', { style: { margin: '.4rem 0 0', paddingLeft: '1.2em' } },
@@ -1509,7 +2088,7 @@ function viewKerangka() {
   });
   return [
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Kerangka Berpikir'),
-      h('p', { class: 'muted' }, 'Tulis posisi, pertanyaan, dan konsep kunci Anda; tautkan ke isu dan bacaan; lalu uji bersama Claude.'))),
+      h('p', { class: 'muted' }, AI() ? 'Tulis posisi, pertanyaan, dan konsep kunci Anda sebagai teks atau peta pikiran; tautkan ke isu dan bacaan; lalu uji bersama Claude.' : 'Tulis posisi, pertanyaan, dan konsep kunci Anda sebagai teks atau peta pikiran, lalu tautkan ke isu dan bacaan.'))),
     h('div', { class: 'split' },
       h('aside', { class: 'card' },
         h('button', { class: 'btn primary', style: { width: '100%', justifyContent: 'center', marginBottom: '.6rem' }, onclick: newFw }, '+ Kerangka baru'),
@@ -1523,12 +2102,18 @@ function frameworkEditor(f) {
   const title = h('input', { type: 'text', value: f.title, style: { fontFamily: 'var(--serif)', fontSize: '1.3rem', fontWeight: 600 } });
   const content = h('textarea', {
     class: 'big',
-    placeholder: 'Contoh struktur:\n\n1. Pertanyaan pokok\n2. Posisi/argumen sementara saya\n3. Konsep kunci & definisi kerja\n4. Dengan siapa saya berdialog (setuju/menolak) dan mengapa\n5. Asumsi yang perlu diuji\n6. Celah penelitian',
+    placeholder: 'Contoh struktur:\n\n1. Pertanyaan pokok\n2. Posisi/argumen sementara saya\n3. Konsep kunci & definisi kerja\n4. Dengan siapa saya berdialog (setuju/menolak) dan mengapa\n5. Asumsi yang perlu diuji\n6. Celah penelitian\n\nTips: tulis sebagai poin bertingkat (1., 1.1, atau - dengan inden) agar bisa diubah otomatis menjadi peta pikiran.',
   });
   content.value = f.content || '';
   const themes = themeCheckboxes(f.theme_ids);
   const picker = bookPicker(f.book_ids, { height: '220px' });
-  const collect = () => ({ title: title.value.trim() || 'Kerangka tanpa judul', content: content.value, theme_ids: themes.get(), book_ids: picker.get(), updated_at: new Date().toISOString() });
+  const mmOk = hasSchema('frameworks');
+  let mm = null; // editor peta pikiran (dibuat saat tab Peta dibuka)
+  const collect = () => {
+    const row = { title: title.value.trim() || 'Kerangka tanpa judul', content: content.value, theme_ids: themes.get(), book_ids: picker.get(), updated_at: new Date().toISOString() };
+    if (mmOk && mm) row.mindmap = mm.data;
+    return row;
+  };
   const doSave = () => patch('frameworks', f.id, collect());
   const onEdit = () => scheduleSave(doSave, saveState);
   title.addEventListener('input', onEdit);
@@ -1536,6 +2121,72 @@ function frameworkEditor(f) {
   themes.el.addEventListener('change', onEdit);
   picker.el.addEventListener('change', onEdit);
   picker.el.addEventListener('click', (e) => { if (e.target.tagName === 'BUTTON') onEdit(); });
+
+  const textPane = h('div', { class: 'stack' }, content);
+  const mapPane = h('div', { class: 'stack mm-pane' });
+  const fname = () => fileTitle(title.value.trim() || 'Peta pikiran');
+  const exportMap = async (kind) => {
+    if (!mm) return;
+    const d = mm.data;
+    if (kind === 'png') downloadBlob(await mapToPng(d), `${fname()}.png`);
+    if (kind === 'opml') downloadBlob(new Blob([mapToOpml(d)], { type: 'text/x-opml;charset=utf-8' }), `${fname()}.opml`);
+    if (kind === 'md') downloadBlob(new Blob([mapToMarkdown(d)], { type: 'text/markdown;charset=utf-8' }), `${fname()}.md`);
+    if (kind === 'pdf') {
+      const w = window.open('', '_blank');
+      if (!w) { toast('Jendela cetak diblokir browser. Izinkan pop-up untuk situs ini.', 'bad'); return; }
+      w.document.open();
+      w.document.write(`<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>${escHtml(fname())}</title><style>@page{size:landscape;margin:12mm}html,body{margin:0}body{font-family:Poppins,Arial,sans-serif;padding:8mm}h1{font:600 14pt Georgia,serif;color:#10234a;margin:0 0 6mm}svg{width:100%;height:auto;max-height:170mm}</style></head><body><h1>${escHtml(title.value.trim())}</h1>${mapToSvg(d, { background: false })}</body></html>`);
+      w.document.close();
+      setTimeout(() => { try { w.focus(); w.print(); } catch { /* abaikan */ } }, 500);
+    }
+  };
+  const buildMap = () => {
+    if (!mmOk) {
+      setKids(mapPane, h('div', { class: 'notice' }, 'Peta pikiran belum aktif. Jalankan ulang file supabase.sql di Supabase (SQL Editor → Run), lalu muat ulang halaman.'));
+      return;
+    }
+    if (mm) return;
+    const cur = S.frameworks.find((x) => x.id === f.id) || f;
+    const start = cur.mindmap && cur.mindmap.id ? cur.mindmap : (content.value.trim() ? mapFromText(content.value, title.value.trim() || 'Gagasan utama') : newMap(title.value.trim() || 'Gagasan utama'));
+    mm = mindMapEditor({ value: JSON.parse(JSON.stringify(start)), title: title.value.trim(), onChange: onEdit });
+    const fullBtn = h('button', { class: 'btn small ghost', title: 'Layar penuh', onclick: () => { mapPane.classList.toggle('mm-full'); fullBtn.textContent = mapPane.classList.contains('mm-full') ? 'Keluar layar penuh' : 'Layar penuh'; setTimeout(() => mm.fit(), 50); } }, 'Layar penuh');
+    const tb = (label, fn, t) => h('button', { class: 'btn small', title: t || label, onclick: fn }, label);
+    setKids(mapPane,
+      h('div', { class: 'row mm-toolbar' },
+        tb('+ Anak', () => mm.addChild(), 'Tambah cabang di bawah gagasan terpilih (Tab)'),
+        tb('+ Saudara', () => mm.addSibling(), 'Tambah gagasan setingkat (Enter)'),
+        tb('Ubah teks', () => mm.edit(), 'Ubah teks gagasan terpilih (F2 / klik dua kali)'),
+        tb('Hapus', () => mm.remove(), 'Hapus gagasan terpilih (Delete)'),
+        h('span', { class: 'mm-sep' }),
+        tb('−', () => mm.zoom(1 / 1.2), 'Perkecil'), tb('+', () => mm.zoom(1.2), 'Perbesar'), tb('Pas layar', () => mm.fit()),
+        fullBtn,
+        h('span', { class: 'spacer' }),
+        tb('Buat dari teks', async () => {
+          if (!content.value.trim()) { toast('Tab Teks masih kosong.', 'bad'); return; }
+          if (mm.data.children.length && !(await confirmDialog('Ganti peta pikiran sekarang dengan hasil dari poin-poin di tab Teks? Peta yang ada akan ditimpa.', 'Ganti'))) return;
+          mm.set(mapFromText(content.value, title.value.trim() || 'Gagasan utama'));
+          onEdit();
+        }, 'Susun ulang peta dari poin-poin di tab Teks'),
+        h('select', {
+          class: 'mm-export', 'aria-label': 'Ekspor peta pikiran',
+          onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) run(() => exportMap(v)); },
+        }, h('option', { value: '' }, 'Ekspor…'), h('option', { value: 'png' }, 'Gambar PNG'), h('option', { value: 'pdf' }, 'PDF (cetak)'),
+        h('option', { value: 'opml' }, 'OPML (XMind, MindNode, dll.)'), h('option', { value: 'md' }, 'Markdown (poin bertingkat)'))),
+      mm.el);
+  };
+  const showTab = (t) => {
+    S.fwTab = t;
+    tabs.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x.dataset.t === t));
+    textPane.classList.toggle('hidden', t !== 'teks');
+    mapPane.classList.toggle('hidden', t !== 'peta');
+    if (t === 'peta') { buildMap(); if (mm) requestAnimationFrame(() => { mm.render(); mm.fit(); }); }
+  };
+  const tabs = h('div', { class: 'tabs', style: { marginBottom: 0 } },
+    h('button', { 'data-t': 'teks', onclick: () => showTab('teks') }, 'Teks'),
+    h('button', { 'data-t': 'peta', onclick: () => showTab('peta') }, 'Peta pikiran'));
+  const firstTab = S.fwTab === 'peta' ? 'peta' : 'teks';
+  showTab('teks');
+  if (firstTab === 'peta') setTimeout(() => showTab('peta'), 0);
 
   return h('section', { class: 'card fw-editor stack' },
     h('div', { class: 'row between' }, saveState,
@@ -1556,7 +2207,7 @@ function frameworkEditor(f) {
             renderMain();
           }),
         }, 'Hapus'))),
-    title, content,
+    title, tabs, textPane, mapPane,
     h('div', { class: 'field' }, h('span', null, 'Isu terkait'), themes.el),
     h('div', { class: 'field' }, h('span', null, AI() ? 'Bacaan terkait (ikut dikirim saat diuji dengan Claude)' : 'Bacaan terkait'), picker.el));
 }
@@ -1958,6 +2609,7 @@ function readingStats() {
     year, months, done: done.length, doneYear: doneYear.length, noDate: done.filter((b) => !b.finished_at).length,
     reading: S.books.filter((b) => b.reading_status === 'sedang').length,
     unread: S.books.filter((b) => b.reading_status === 'belum').length,
+    chYear: S.chapters.filter((c) => c.status === 'selesai' && String(c.finished_at || '').startsWith(String(year))).length,
   };
 }
 function statsRow() {
@@ -1975,7 +2627,7 @@ function statsRow() {
     tile(st.unread, 'Belum dibaca', 'belum'),
     h('div', { class: 'months' },
       h('div', { class: 'row between' },
-        h('span', { class: 'item-title', style: { fontSize: '.8rem' } }, `Selesai per bulan · ${st.year}`),
+        h('span', { class: 'item-title', style: { fontSize: '.8rem' } }, `Selesai per bulan · ${st.year}`, st.chYear ? h('span', { class: 'muted', style: { fontWeight: 400 } }, ` · ${st.chYear} bab selesai`) : null),
         st.noDate ? h('span', { class: 'small muted', title: 'Isi tanggal selesai di halaman bacaannya' }, `${st.noDate} tanpa tanggal`) : null),
       h('div', { class: 'bars' }, st.months.map((n, i) => h('div', {
         class: `bar ${n ? '' : 'zero'}`, title: `${MONTHS[i]}: ${n} bacaan`,
@@ -2008,53 +2660,89 @@ function downloadBlob(blob, name) {
 function escHtml(t) {
   return String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+// Nama file = judul (huruf, angka, spasi, titik, garis bawah, tanda hubung saja)
+function fileTitle(t) {
+  const s = String(t || '').normalize('NFC').replace(/[–—:;/\\|]+/g, ' - ').replace(/[^\p{L}\p{N} ._-]+/gu, '').replace(/\s+/g, ' ').replace(/^[\s.-]+|[\s.]+$/g, '').trim();
+  return (s || 'bacaan').slice(0, 110).trim();
+}
 function exportModal({ bookId = null, themeId = null } = {}) {
   const scope = h('select', { value: bookId ? `book:${bookId}` : themeId ? `theme:${themeId}` : 'all' },
     bookId ? h('option', { value: `book:${bookId}` }, `Bacaan ini: ${book(bookId)?.title || ''}`) : null,
+    h('option', { value: 'pick' }, 'Pilih judul tertentu…'),
     h('option', { value: 'all' }, 'Semua bacaan'),
     S.themes.map((t) => h('option', { value: `theme:${t.id}` }, `Isu: ${t.name}`)),
     h('option', { value: 'status:selesai' }, 'Hanya yang sudah selesai dibaca'),
     h('option', { value: 'status:sedang' }, 'Hanya yang sedang dibaca'));
+  const picker = bookPicker(bookId ? [bookId] : [], { height: '200px' });
+  const pickWrap = h('div', { class: 'field hidden' }, h('span', null, 'Centang judul yang diekspor'), picker.el);
+  scope.addEventListener('change', () => pickWrap.classList.toggle('hidden', scope.value !== 'pick'));
   const fmt = (v, label, hint, checked) => h('label', { class: 'opt' },
     h('input', { type: 'radio', name: 'exp-fmt', value: v, checked }), h('span', null, label, h('small', null, hint)));
   const formats = h('div', { class: 'export-opts' },
     fmt('md', 'Markdown (.md)', 'Teks rapi untuk Obsidian, Notion, Typora, atau dibuka di Word.', true),
     fmt('doc', 'Dokumen Word (.doc)', 'Langsung terbuka di Microsoft Word / Google Docs. Word mungkin bertanya soal format; pilih Ya.', false),
-    fmt('print', 'Cetak / simpan PDF', 'Membuka halaman siap cetak; pilih "Save as PDF" di jendela cetak.', false));
+    fmt('print', 'Cetak / simpan PDF', 'Membuka halaman siap cetak; pilih "Save as PDF" di jendela cetak. Selalu satu dokumen gabungan.', false));
+  const pack = h('div', { class: 'export-opts' },
+    fmt.call(null, 'one', 'Satu file gabungan', 'Semua judul terpilih dalam satu dokumen.', true),
+    fmt.call(null, 'each', 'Satu file per judul', 'Diunduh sebagai satu .zip berisi file per bacaan; nama file = judul bacaan.', false));
+  pack.querySelectorAll('input').forEach((x) => { x.name = 'exp-pack'; });
+  const withCh = h('input', { type: 'checkbox', checked: true, disabled: !hasSchema('chapters') });
   const skipEmpty = h('input', { type: 'checkbox', checked: !bookId });
   const withFw = h('input', { type: 'checkbox' });
   openModal('Ekspor catatan bacaan', h('div', { class: 'stack' },
-    field('Bacaan yang diekspor', scope), h('div', { class: 'field' }, h('span', null, 'Format'), formats),
+    field('Bacaan yang diekspor', scope), pickWrap,
+    h('div', { class: 'field' }, h('span', null, 'Format'), formats),
+    h('div', { class: 'field' }, h('span', null, 'Susunan file'), pack),
+    h('label', { class: 'row small' }, withCh, 'Sertakan daftar bab beserta isi & catatan per bab'),
     h('label', { class: 'row small' }, skipEmpty, 'Lewati bacaan yang belum punya catatan'),
-    h('label', { class: 'row small' }, withFw, 'Sertakan kerangka berpikir yang terkait')), [
+    h('label', { class: 'row small' }, withFw, 'Sertakan kerangka berpikir yang terkait (hanya pada file gabungan)')), [
     { label: 'Batal' },
     {
-      label: 'Ekspor', kind: 'primary', onClick: () => {
+      label: 'Ekspor', kind: 'primary', onClick: async () => {
         const [kind, val] = scope.value.split(':');
+        const chOn = withCh.checked && hasSchema('chapters');
         let list = S.books;
+        if (kind === 'pick') { const ids = new Set(picker.get()); list = list.filter((b) => ids.has(b.id)); }
         if (kind === 'book') list = list.filter((b) => b.id === val);
         if (kind === 'theme') list = list.filter((b) => (b.theme_ids || []).includes(val));
         if (kind === 'status') list = list.filter((b) => b.reading_status === val);
-        if (skipEmpty.checked) list = list.filter(hasAnyNote);
+        if (skipEmpty.checked) list = list.filter((b) => hasAnyNote(b) || (chOn && chaptersOf(b.id).some(chapterHasNotes)));
         list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'id'));
+        if (kind === 'pick' && !list.length) { toast('Centang minimal satu judul.', 'bad'); return true; }
         const ids = new Set(list.map((b) => b.id));
-        const fws = withFw.checked ? S.frameworks.filter((f) => kind === 'all'
+        const format = formats.querySelector('input:checked').value;
+        const each = pack.querySelector('input:checked').value === 'each' && format !== 'print';
+        const fws = withFw.checked && !each ? S.frameworks.filter((f) => kind === 'all'
           || (f.book_ids || []).some((id) => ids.has(id)) || (kind === 'theme' && (f.theme_ids || []).includes(val))) : [];
         if (!list.length && !fws.length) { toast('Tidak ada catatan untuk diekspor dengan pilihan ini.', 'bad'); return true; }
-        const label = kind === 'book' ? (book(val)?.title || 'bacaan') : kind === 'theme' ? (theme(val)?.name || 'isu') : kind === 'status' ? READING[val] : 'semua';
-        const format = formats.querySelector('input:checked').value;
-        const base = `catatan-${safeName(label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bacaan'}-${todayKey()}`;
-        if (format === 'md') {
-          downloadBlob(new Blob([notesMarkdown(list, fws, label)], { type: 'text/markdown;charset=utf-8' }), `${base}.md`);
-        } else if (format === 'doc') {
-          downloadBlob(new Blob(['﻿', notesHtml(list, fws, label, true)], { type: 'application/msword' }), `${base}.doc`);
-        } else {
+        const label = list.length === 1 && !fws.length ? list[0].title : kind === 'book' ? (book(val)?.title || 'bacaan') : kind === 'theme' ? (theme(val)?.name || 'isu')
+          : kind === 'status' ? READING[val] : kind === 'pick' ? `${list.length} judul pilihan` : 'semua';
+        const opts = { chapters: chOn };
+        const render = (items, lbl, f) => (format === 'md'
+          ? new Blob([notesMarkdown(items, f, lbl, opts)], { type: 'text/markdown;charset=utf-8' })
+          : new Blob(['﻿', notesHtml(items, f, lbl, true, opts)], { type: 'application/msword' }));
+        const ext = format === 'md' ? 'md' : 'doc';
+        if (format === 'print') {
           const w = window.open('', '_blank');
           if (!w) { toast('Jendela cetak diblokir browser. Izinkan pop-up untuk situs ini.', 'bad'); return true; }
           w.document.open();
-          w.document.write(notesHtml(list, fws, label, false));
+          w.document.write(notesHtml(list, fws, label, false, opts));
           w.document.close();
           setTimeout(() => { try { w.focus(); w.print(); } catch { /* abaikan */ } }, 500);
+        } else if (each && list.length > 1) {
+          const used = new Map();
+          const files = [];
+          for (const b of list) {
+            let name = fileTitle(b.title);
+            const n = (used.get(name.toLowerCase()) || 0) + 1;
+            used.set(name.toLowerCase(), n);
+            if (n > 1) name = `${name} (${n})`;
+            files.push({ name: `${name}.${ext}`, data: new Uint8Array(await render([b], b.title, []).arrayBuffer()) });
+          }
+          downloadBlob(zipFiles(files), `Catatan bacaan - ${fileTitle(label)}.zip`);
+        } else {
+          const name = list.length === 1 && !fws.length ? fileTitle(list[0].title) : `Catatan bacaan - ${fileTitle(label)} - ${todayKey()}`;
+          downloadBlob(render(list, label, fws), `${name}.${ext}`);
         }
         toast(`${list.length} bacaan diekspor.`, 'ok');
         return false;
@@ -2064,19 +2752,40 @@ function exportModal({ bookId = null, themeId = null } = {}) {
 }
 function bookStatusLine(b) {
   const th = (b.theme_ids || []).map(theme).filter(Boolean).map((t) => t.name).join(', ');
-  return [READING[b.reading_status] + (b.reading_status === 'selesai' && b.finished_at ? ` (${fmtDate(b.finished_at)})` : ''), th ? `Isu: ${th}` : null].filter(Boolean).join(' · ');
+  const { n, done } = chapterProgress(b.id);
+  return [READING[b.reading_status] + (b.reading_status === 'selesai' && b.finished_at ? ` (${fmtDate(b.finished_at)})` : ''), n ? `${done}/${n} bab selesai` : null, th ? `Isu: ${th}` : null].filter(Boolean).join(' · ');
 }
-function notesMarkdown(list, fws, label) {
-  const out = [`# Catatan Bacaan — DÉ(V)AULT`, '', `_${label} · ${list.length} bacaan · diekspor ${fmtDate(todayKey())}_`, ''];
+function chapterMetaLine(b, c) {
+  return [c.author, c.pages ? `hlm. ${c.pages}` : null, CH_STATUS[c.status || 'belum'] + (c.status === 'selesai' && c.finished_at ? ` (${fmtDate(c.finished_at)})` : '')].filter(Boolean).join(' · ');
+}
+function chapterNoteMarkdown(b, c) {
+  const out = [`# ${c.title}`, '', `_Bab dari: ${identityLine(b) || b.title}_`, '', `*${chapterMetaLine(b, c)}*`, ''];
+  for (const [k, l] of CH_NOTE_FIELDS) if (c[k] && String(c[k]).trim()) out.push(`## ${l}`, '', String(c[k]).trim(), '');
+  if (!chapterHasNotes(c)) out.push('_(belum ada catatan)_', '');
+  return out.join('\n');
+}
+function notesMarkdown(list, fws, label, { chapters = false } = {}) {
+  const single = list.length === 1 && !fws.length;
+  const out = single ? [`# ${list[0].title}`, '', `_Catatan bacaan · DÉ(V)AULT · diekspor ${fmtDate(todayKey())}_`, '']
+    : [`# Catatan Bacaan — DÉ(V)AULT`, '', `_${label} · ${list.length} bacaan · diekspor ${fmtDate(todayKey())}_`, ''];
+  const H = single ? '#' : '##';
   for (const b of list) {
-    out.push('---', '', `## ${b.title}`, '');
+    if (!single) out.push('---', '', `## ${b.title}`, '');
     const idl = identityLine(b);
     if (idl) out.push(`**Identitas:** ${idl}`, '');
     out.push(`*${bookStatusLine(b)}*`, '');
     for (const [k, l] of NOTE_FIELDS) {
-      if (b[k] && String(b[k]).trim()) out.push(`### ${l}`, '', String(b[k]).trim(), '');
+      if (b[k] && String(b[k]).trim()) out.push(`${H}# ${l}`, '', String(b[k]).trim(), '');
     }
-    if (!hasAnyNote(b)) out.push('_(belum ada catatan)_', '');
+    const chs = chapters ? chaptersOf(b.id) : [];
+    if (!hasAnyNote(b) && !chs.length) out.push('_(belum ada catatan)_', '');
+    if (chs.length) {
+      out.push(`${H}# Bab / bagian`, '');
+      chs.forEach((c, i) => {
+        out.push(`${H}## ${i + 1}. ${c.title}`, '', `*${chapterMetaLine(b, c)}*`, '');
+        for (const [k, l] of CH_NOTE_FIELDS) if (c[k] && String(c[k]).trim()) out.push(`**${l}:**`, '', String(c[k]).trim(), '');
+      });
+    }
   }
   if (fws.length) {
     out.push('---', '', '# Kerangka Berpikir', '');
@@ -2084,24 +2793,108 @@ function notesMarkdown(list, fws, label) {
   }
   return out.join('\n');
 }
-function notesHtml(list, fws, label, forWord) {
+function notesHtml(list, fws, label, forWord, { chapters = false } = {}) {
   const para = (t) => escHtml(String(t).trim()).replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
+  const single = list.length === 1 && !fws.length;
   const body = list.map((b) => {
     const idl = identityLine(b);
     const notes = NOTE_FIELDS.filter(([k]) => b[k] && String(b[k]).trim()).map(([k, l]) => `<h3>${escHtml(l)}</h3><p>${para(b[k])}</p>`).join('');
-    return `<section><h2>${escHtml(b.title)}</h2>${idl ? `<p class="id"><b>Identitas:</b> ${escHtml(idl)}</p>` : ''}<p class="st">${escHtml(bookStatusLine(b))}</p>${notes || '<p class="st">(belum ada catatan)</p>'}</section>`;
+    const chs = chapters ? chaptersOf(b.id) : [];
+    const chHtml = chs.length ? `<h3>Bab / bagian</h3>${chs.map((c, i) => `<h4>${i + 1}. ${escHtml(c.title)}</h4><p class="st">${escHtml(chapterMetaLine(b, c))}</p>${
+      CH_NOTE_FIELDS.filter(([k]) => c[k] && String(c[k]).trim()).map(([k, l]) => `<p><b>${escHtml(l)}:</b><br>${para(c[k])}</p>`).join('')}`).join('')}` : '';
+    return `<section>${single ? '' : `<h2>${escHtml(b.title)}</h2>`}${idl ? `<p class="id"><b>Identitas:</b> ${escHtml(idl)}</p>` : ''}<p class="st">${escHtml(bookStatusLine(b))}</p>${notes || (chHtml ? '' : '<p class="st">(belum ada catatan)</p>')}${chHtml}</section>`;
   }).join('');
   const fwHtml = fws.length ? `<section><h1>Kerangka Berpikir</h1>${fws.map((f) => `<h2>${escHtml(f.title)}</h2><p>${para(f.content || '(kosong)')}</p>`).join('')}</section>` : '';
   const css = `body{font-family:Georgia,'Times New Roman',serif;font-size:12pt;line-height:1.55;color:#1a2440;max-width:760px;margin:2rem auto;padding:0 1.2rem}
 h1{font-size:20pt;color:#10234a;margin:0 0 .2em}h2{font-size:15pt;color:#10234a;margin:1.6em 0 .3em;border-bottom:1px solid #cddcef;padding-bottom:.2em}
 h3{font-size:11pt;color:#3f68a6;text-transform:uppercase;letter-spacing:.06em;margin:1em 0 .2em;font-family:Arial,sans-serif}
+h4{font-size:12pt;color:#10234a;margin:1em 0 .1em}
 p{margin:0 0 .6em}.id{font-size:10.5pt}.st{font-size:10pt;color:#5f6c87;font-style:italic}.meta{color:#5f6c87;font-style:italic;margin-bottom:1.5em}
-section{page-break-inside:auto}@media print{body{margin:0}h2{page-break-after:avoid}h3{page-break-after:avoid}}`;
-  const head = `<meta charset="utf-8"><title>Catatan Bacaan — ${escHtml(label)}</title><style>${css}</style>`;
-  const content = `<h1>Catatan Bacaan — DÉ(V)AULT</h1><p class="meta">${escHtml(label)} · ${list.length} bacaan · diekspor ${escHtml(fmtDate(todayKey()))}</p>${body}${fwHtml}`;
+section{page-break-inside:auto}@media print{body{margin:0}h2,h3,h4{page-break-after:avoid}}`;
+  const title = single ? list[0].title : `Catatan Bacaan — ${label}`;
+  const head = `<meta charset="utf-8"><title>${escHtml(title)}</title><style>${css}</style>`;
+  const content = single
+    ? `<h1>${escHtml(list[0].title)}</h1><p class="meta">Catatan bacaan · DÉ(V)AULT · diekspor ${escHtml(fmtDate(todayKey()))}</p>${body}`
+    : `<h1>Catatan Bacaan — DÉ(V)AULT</h1><p class="meta">${escHtml(label)} · ${list.length} bacaan · diekspor ${escHtml(fmtDate(todayKey()))}</p>${body}${fwHtml}`;
   return forWord
     ? `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head>${head}</head><body>${content}</body></html>`
     : `<!DOCTYPE html><html lang="id"><head>${head}</head><body>${content}</body></html>`;
+}
+
+// ---------------------------------------------------------------------
+//  EKSPOR REFERENSI (RIS) — untuk Zotero, Mendeley, EndNote
+// ---------------------------------------------------------------------
+function notePlain(b) {
+  return NOTE_FIELDS.filter(([k]) => b[k] && String(b[k]).trim()).map(([k, l]) => `${l}: ${String(b[k]).trim()}`).join(' | ');
+}
+function risForBook(b, { notes, keywords }) {
+  const m = b.meta || {};
+  return risRecord({
+    type: risType(b.kind), author: b.author, title: b.title, container: m.container, editor: m.editor, translator: m.translator,
+    year: b.year, publisher: m.publisher, place: m.place, edition: m.edition, volume: m.volume, pages: m.pages,
+    identifier: m.identifier, language: m.language, url: m.url,
+    keywords: keywords ? (b.theme_ids || []).map(theme).filter(Boolean).map((t) => t.name) : [],
+    note: notes ? notePlain(b) : null,
+  });
+}
+// Penulis bab dianggap "penulis tamu" (antologi) bila tidak termasuk penulis buku.
+const normName = (x) => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function chapterHasGuestAuthor(b, c) {
+  if (!c.author || !c.author.trim()) return false;
+  const bookAuthors = String(b.author || '').split(/;|\s+(?:dan|and|&)\s+/i).map(normName).filter(Boolean);
+  return !String(c.author).split(/;|\s+(?:dan|and|&)\s+/i).map(normName).filter(Boolean).every((a) => bookAuthors.includes(a));
+}
+function risForChapter(b, c, { notes, keywords }) {
+  const m = b.meta || {};
+  const own = Boolean(c.author && c.author.trim());
+  const guest = chapterHasGuestAuthor(b, c);
+  const id = String(m.identifier || '').trim();
+  return risRecord({
+    type: 'CHAP', author: own ? c.author : b.author, title: c.title, container: b.title,
+    // Untuk antologi: penulis buku dianggap editor bila kolom Editor kosong.
+    editor: m.editor || (guest ? b.author : ''), translator: m.translator,
+    year: b.year, publisher: m.publisher, place: m.place, edition: m.edition, volume: m.volume, pages: c.pages,
+    identifier: /^10\.\d{4,9}\//.test(id) || /doi\.org/i.test(id) ? '' : id, language: m.language, url: m.url,
+    keywords: keywords ? (b.theme_ids || []).map(theme).filter(Boolean).map((t) => t.name) : [],
+    note: notes ? CH_NOTE_FIELDS.filter(([k]) => c[k] && String(c[k]).trim()).map(([k, l]) => `${l}: ${String(c[k]).trim()}`).join(' | ') : null,
+  });
+}
+function risModal({ bookIds = null } = {}) {
+  const picker = bookPicker(bookIds || S.books.map((b) => b.id), { height: '220px' });
+  const chMode = selectEl({ authored: 'Hanya bab yang punya penulis sendiri (antologi/kumpulan artikel)', all: 'Semua bab', none: 'Tidak, hanya bukunya' }, 'authored', { disabled: !hasSchema('chapters') });
+  const withKw = h('input', { type: 'checkbox', checked: true });
+  const withNotes = h('input', { type: 'checkbox' });
+  openModal('Ekspor referensi (RIS)', h('div', { class: 'stack' },
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'File .ris bisa diimpor ke Zotero (File → Import…), Mendeley (File → Import → RIS), atau EndNote. Kelengkapan hasilnya bergantung pada identitas yang Anda isi (penerbit, kota, ISBN/DOI, dll.).'),
+    h('div', { class: 'field' }, h('span', null, 'Judul yang diekspor'), picker.el),
+    field('Sertakan bab sebagai entri "Book Section"', chMode, 'Untuk antologi, isi kolom Editor pada identitas buku agar editor tercatat tepat. Bila kolom Editor kosong dan penulis bab bukan salah satu penulis buku, penulis buku dicatat sebagai editor bab itu.'),
+    h('label', { class: 'row small' }, withKw, 'Sertakan nama isu sebagai kata kunci (tag)'),
+    h('label', { class: 'row small' }, withNotes, 'Sertakan catatan bacaan sebagai "Notes" (bisa panjang)')), [
+    { label: 'Batal' },
+    {
+      label: 'Unduh .ris', kind: 'primary', onClick: () => {
+        const ids = new Set(picker.get());
+        const list = S.books.filter((b) => ids.has(b.id)).sort((a, b) => a.title.localeCompare(b.title, 'id'));
+        if (!list.length) { toast('Centang minimal satu judul.', 'bad'); return true; }
+        const o = { notes: withNotes.checked, keywords: withKw.checked };
+        const recs = [];
+        let nCh = 0;
+        for (const b of list) {
+          recs.push(risForBook(b, o));
+          if (chMode.value !== 'none' && hasSchema('chapters')) {
+            for (const c of chaptersOf(b.id)) {
+              if (chMode.value === 'authored' && !(c.author && c.author.trim())) continue;
+              recs.push(risForChapter(b, c, o)); nCh += 1;
+            }
+          }
+        }
+        const name = list.length === 1 ? fileTitle(list[0].title) : `Referensi DEVAULT - ${todayKey()}`;
+        downloadBlob(new Blob([`${recs.join('\r\n')}\r\n`], { type: 'application/x-research-info-systems' }), `${name}.ris`);
+        toast(`${list.length} bacaan${nCh ? ` + ${nCh} bab` : ''} diekspor ke RIS.`, 'ok');
+        return false;
+      },
+    },
+  ], { noFocus: true });
 }
 
 // ---------------------------------------------------------------------
@@ -2110,6 +2903,7 @@ section{page-break-inside:auto}@media print{body{margin:0}h2{page-break-after:av
 async function exportData() {
   const out = { exported_at: new Date().toISOString(), app: 'ruang-belajar', version: 1 };
   for (const [key, table] of Object.entries({ ...TABLES, messages: 'messages' })) {
+    if (key === 'chapters' && !hasSchema('chapters')) continue;
     const { data, error } = await sb.from(table).select('*');
     if (error) throw error;
     out[key] = data;
@@ -2130,12 +2924,21 @@ function viewPengaturan() {
         h('p', null, 'Masuk sebagai ', h('strong', null, S.user?.email || '')),
         h('div', null, h('button', { class: 'btn', onclick: () => run(() => sb.auth.signOut()) }, 'Keluar'))),
       h('div', { class: 'card stack' },
+        h('h3', null, 'Tampilan'),
+        h('p', { class: 'small muted', style: { margin: 0 } }, 'Geser untuk mengatur kecerahan: 0% terang penuh, 100% gelap penuh. Di bawah 50% memakai mode terang yang makin redup; mulai 50% memakai mode gelap yang makin pekat. Berlaku di semua halaman dan diingat di perangkat ini.'),
+        toneControl('wide'),
+        bookShadowToggle()),
+      h('div', { class: 'card stack' },
         h('h3', null, 'Ekspor catatan bacaan'),
-        h('p', { class: 'small muted' }, 'Unduh catatan bacaan (argumen, temuan, kritik, kutipan) sebagai Markdown, dokumen Word, atau cetak/simpan PDF.'),
+        h('p', { class: 'small muted' }, 'Unduh catatan bacaan (argumen, temuan, kritik, kutipan, dan catatan per bab) sebagai Markdown, dokumen Word, atau cetak/simpan PDF — bisa dipilih per judul, satu file per judul.'),
         h('div', null, h('button', { class: 'btn primary', onclick: () => exportModal({}) }, 'Ekspor catatan…'))),
       h('div', { class: 'card stack' },
+        h('h3', null, 'Ekspor referensi (RIS)'),
+        h('p', { class: 'small muted' }, 'Identitas bacaan (penulis, judul, tahun, penerbit, ISBN/DOI, dll.) dalam format .ris untuk diimpor ke Zotero, Mendeley, atau EndNote.'),
+        h('div', null, h('button', { class: 'btn primary', onclick: () => risModal({}) }, 'Ekspor RIS…'))),
+      h('div', { class: 'card stack' },
         h('h3', null, 'Cadangan data'),
-        h('p', { class: 'small muted' }, 'Unduh semua catatan, isu, jadwal, tugas, target, kerangka, dan diskusi sebagai file JSON. File PDF tidak ikut (tersimpan di Supabase Storage). Disarankan rutin, mis. sebulan sekali.'),
+        h('p', { class: 'small muted' }, 'Unduh semua catatan, bab, isu, jadwal, tugas, target, kerangka (termasuk peta pikiran), dan diskusi sebagai file JSON. File PDF/e-book tidak ikut (tersimpan di Supabase Storage). Disarankan rutin, mis. sebulan sekali.'),
         h('div', null, h('button', { class: 'btn primary', onclick: () => run(exportData, 'Cadangan diunduh.') }, 'Unduh cadangan (JSON)'))),
       AI() ? h('div', { class: 'card stack' },
         h('h3', null, 'Diskusi dengan Claude'),
@@ -2149,7 +2952,7 @@ function viewPengaturan() {
         h('h3', null, 'Hal yang perlu diingat'),
         h('ul', { class: 'small muted', style: { margin: 0, paddingLeft: '1.2em' } },
           h('li', null, 'Proyek Supabase gratis akan di-pause bila tidak dipakai sekitar seminggu. Data tidak hilang; buka dashboard Supabase lalu klik "Resume project".'),
-          h('li', null, 'Penyimpanan file gratis Supabase: 1 GB total; database: 500 MB.'),
+          h('li', null, 'Penyimpanan file gratis Supabase: 1 GB total; database: 500 MB. Bacaan yang filenya "tidak disimpan" tidak memakai kuota file, tetapi teksnya tetap disimpan di database agar bisa dicari (kira-kira seukuran teks bukunya, mis. 0,5–2 MB per buku).'),
           h('li', null, 'Nomor halaman yang dirujuk Claude = urutan halaman file PDF, bukan selalu halaman cetak.')))),
   ];
 }
@@ -2204,7 +3007,7 @@ function renderLanding(session) {
     },
   }, session ? 'Masuk ke vault →' : 'Buka vault →');
   $('#app').replaceChildren(h('div', { class: 'landing' },
-    themeToggle('floating'),
+    toneControl('floating'),
     h('div', { class: 'frame-box' },
       h('h1', { class: 'vault-word' }, 'DÉ(V)AULT'),
       h('p', { class: 'vault-welcome' }, 'Welcome here! Devi Aulia Utami’s quiet vault of words neatly laid, thoughts gently made, and reflections kept from fade.'),
