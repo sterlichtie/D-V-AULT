@@ -34,6 +34,7 @@ const NAV = [
   ['beranda', 'Beranda', '⌂'],
   ['jadwal', 'Jadwal & Target', '◷'],
   ['tugas', 'Tugas', '✓'],
+  ['jam', 'Jam Belajar', '⏱'],
   ['perpustakaan', 'Perpustakaan', '❏'],
   ['cari', 'Cari Isi', '⌕'],
   ['kerangka', 'Kerangka Berpikir', '✎'],
@@ -44,7 +45,7 @@ const NAV = [
 const TABLES = {
   themes: 'themes', books: 'books', tasks: 'tasks', slots: 'schedule_slots',
   sessions: 'study_sessions', targets: 'targets', frameworks: 'frameworks', conversations: 'conversations',
-  chapters: 'chapters',
+  chapters: 'chapters', study_kinds: 'study_kinds', study_logs: 'study_logs',
 };
 
 let sb = null;
@@ -53,7 +54,7 @@ let CFG = {};
 const AI = () => Boolean(CFG.aiConfigured);
 const S = {
   user: null,
-  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [], chapters: [],
+  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [], chapters: [], study_kinds: [], study_logs: [], studyPrefs: null, studyMode: null,
   msgs: {}, schemaMissing: [], fwTab: 'teks',
   view: 'beranda', bookId: null, frameworkId: null, convId: null,
   libTheme: 'all', libSearch: '', libStatus: 'all',
@@ -200,6 +201,7 @@ const ICON = {
   kerangka: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   diskusi: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   pengaturan: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  jam: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9.5 2h5M12 2v3"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -460,19 +462,21 @@ function emptyToNull(v) { return v === '' || v == null ? null : v; }
 // Fitur baru butuh tabel/kolom baru. Bila supabase.sql belum dijalankan ulang, aplikasi tetap jalan
 // dan hanya fitur barunya yang dinonaktifkan sambil menampilkan pemberitahuan.
 async function probeSchema() {
-  const checks = [['books', 'books', 'file_kind,file_link'], ['frameworks', 'frameworks', 'mindmap'], ['chapters', 'chapters', 'id']];
+  const checks = [['books', 'books', 'file_kind,file_link'], ['frameworks', 'frameworks', 'mindmap'], ['chapters', 'chapters', 'id'],
+    ['study', 'study_logs', 'id,plan_seconds'], ['study', 'study_kinds', 'id'], ['study', 'study_prefs', 'user_id']];
   const missing = [];
   await Promise.all(checks.map(async ([key, table, cols]) => {
     const { error } = await sb.from(table).select(cols).limit(1);
     if (error) missing.push(key);
   }));
-  S.schemaMissing = missing;
+  S.schemaMissing = [...new Set(missing)];
 }
 const hasSchema = (key) => !S.schemaMissing.includes(key);
 async function loadAll() {
   await probeSchema();
   await Promise.all(Object.entries(TABLES).map(async ([key, table]) => {
     if (key === 'chapters' && !hasSchema('chapters')) { S.chapters = []; return; }
+    if (key.startsWith('study_') && !hasSchema('study')) { S[key] = []; return; }
     const { data, error } = await sb.from(table).select('*').order('created_at', { ascending: true });
     if (error) throw error;
     S[key] = data || [];
@@ -480,7 +484,7 @@ async function loadAll() {
 }
 function schemaNotice() {
   if (!S.schemaMissing.length) return null;
-  const names = { books: 'file e-book & tautan Drive', frameworks: 'peta pikiran', chapters: 'daftar bab' };
+  const names = { books: 'file e-book & tautan Drive', frameworks: 'peta pikiran', chapters: 'daftar bab', study: 'Jam Belajar' };
   return h('div', { class: 'notice', style: { marginBottom: '1rem' } },
     h('strong', null, 'Database perlu diperbarui. '),
     `Fitur ${S.schemaMissing.map((k) => names[k]).join(', ')} belum aktif. Buka Supabase → SQL Editor, tempel isi file supabase.sql yang baru, klik Run, lalu muat ulang halaman ini. Data lama tidak terhapus.`);
@@ -630,11 +634,13 @@ function renderMain() {
   if (!main) return;
   const views = {
     beranda: viewBeranda, jadwal: viewJadwal, tugas: viewTugas, perpustakaan: viewPerpustakaan,
-    cari: viewCari, kerangka: viewKerangka, diskusi: AI() ? viewDiskusi : viewBeranda, pengaturan: viewPengaturan,
+    cari: viewCari, jam: viewJam, kerangka: viewKerangka, diskusi: AI() ? viewDiskusi : viewBeranda, pengaturan: viewPengaturan,
   };
   let content;
   try { content = (views[S.view] || viewBeranda)(); } catch (e) { console.error(e); content = h('div', { class: 'notice bad' }, `Terjadi kesalahan tampilan: ${e.message}`); }
   setKids(main, ['beranda', 'pengaturan'].includes(S.view) ? schemaNotice() : null, content);
+  renderMiniTimer();
+  studyTick();
 }
 
 // ---------------------------------------------------------------------
@@ -719,6 +725,7 @@ function viewBeranda() {
           () => { S.jadwalTab = 'target'; go('jadwal'); }))),
 
     statsRow(),
+    studyHomeCard(),
     h('div', { class: 'section-head' }, h('h2', null, 'Isu'),
       h('button', { class: 'btn small', onclick: () => go('perpustakaan', { bookId: null }) }, 'Kelola')),
     catRow((id) => { S.libTheme = id; S.libSearch = ''; go('perpustakaan', { bookId: null }); }, null),
@@ -933,7 +940,9 @@ function viewTugas() {
             t.due_at ? h('span', { class: 'muted' }, fmtDateTime(t.due_at)) : null,
             h('span', { class: `badge ${t.priority === 'tinggi' ? 'bad' : t.priority === 'rendah' ? '' : 'warn'}` }, `prioritas ${PRIORITY[t.priority] || t.priority}`),
             t.status === 'proses' ? h('span', { class: 'badge' }, 'dikerjakan') : null,
-            th ? themeChip(th) : null)),
+            th ? themeChip(th) : null,
+            studyBadge('task_id', t.id))),
+        hasSchema('study') && t.status !== 'selesai' ? h('button', { class: 'btn small ghost', title: 'Mulai stopwatch untuk tugas ini', onclick: () => startStudyFrom({ task_id: t.id }) }, '⏱') : null,
         dueBadge(t));
     }))) : h('div', { class: 'empty' }, 'Tidak ada tugas di sini.'),
   ];
@@ -1603,6 +1612,7 @@ function viewBook(b) {
           b.file_link ? h('a', { class: 'btn', href: b.file_link, target: '_blank', rel: 'noopener noreferrer' }, 'Buka di Drive') : null,
           hasFile(b) ? h('button', { class: 'btn', onclick: () => run(() => reprocessBook(b)) }, 'Proses ulang teks') : null,
           h('button', { class: 'btn', onclick: () => risModal({ bookIds: [b.id] }) }, 'Ekspor RIS'),
+          hasSchema('study') ? h('button', { class: 'btn', title: 'Mulai stopwatch untuk bacaan ini', onclick: () => startStudyFrom({ book_id: b.id, kind_id: S.study_kinds.find((k) => /baca/i.test(k.name))?.id || null }) }, '⏱ Mulai belajar') : null,
           h('button', { class: 'btn', onclick: () => exportModal({ bookId: b.id }) }, 'Ekspor catatan'),
           AI() ? h('button', { class: 'btn', onclick: () => newConversation({ book_ids: [b.id], title: `Diskusi: ${b.title}` }) }, 'Diskusikan') : null,
           h('button', {
@@ -1613,6 +1623,7 @@ function viewBook(b) {
               if (files.length) await sb.storage.from(BUCKET).remove(files);
               await removeRow('books', b.id);
               S.chapters = S.chapters.filter((c) => c.book_id !== b.id);
+              S.study_logs.forEach((l) => { if (l.book_id === b.id) { l.book_id = null; l.chapter_id = null; } });
               ebookCache.delete(b.id); localFiles.delete(b.id);
               go('perpustakaan', { bookId: null });
             }, ''),
@@ -1621,7 +1632,8 @@ function viewBook(b) {
           b.reading_status === 'selesai' ? [h('span', { class: 'small muted' }, 'selesai pada'),
             h('input', { type: 'date', value: b.finished_at || '', style: { maxWidth: '170px' }, title: 'Tanggal selesai dibaca (dipakai untuk hitungan per tahun/bulan)',
               onchange: (e) => run(async () => { await patch('books', b.id, { finished_at: emptyToNull(e.target.value) }); }, 'Tanggal disimpan') })] : null,
-          b.file_name ? h('span', { class: 'small muted' }, `File: ${b.file_name}${b.file_path ? '' : ' (tidak disimpan di vault)'}`) : null),
+          b.file_name ? h('span', { class: 'small muted' }, `File: ${b.file_name}${b.file_path ? '' : ' (tidak disimpan di vault)'}`) : null,
+          studyBadge('book_id', b.id)),
         textNotice(b))),
     identityCard(b),
     chaptersCard(b),
@@ -2622,6 +2634,456 @@ function inline(s) {
 }
 
 // ---------------------------------------------------------------------
+//  JAM BELAJAR — stopwatch, Pomodoro, riwayat, statistik, target
+// ---------------------------------------------------------------------
+const DEFAULT_KINDS = [['Membaca', '#3f68a6'], ['Menulis', '#2f7a8a'], ['Kuliah / kelas', '#6b62b0'], ['Riset / mencari sumber', '#b07d2b'], ['Diskusi', '#2f6b57'], ['Bahasa (mis. IELTS)', '#a3466a']];
+const PREF_DEFAULT = { weekly_minutes: 0, pomo_work: 25, pomo_break: 5 };
+function prefs() { return { ...PREF_DEFAULT, ...(S.studyPrefs || {}) }; }
+function fmtDur(sec, { long = false } = {}) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const hh = Math.floor(sec / 3600); const mm = Math.floor((sec % 3600) / 60);
+  if (long) return `${hh ? `${hh} jam ` : ''}${mm} menit`;
+  if (hh) return mm ? `${hh}j ${pad(mm)}m` : `${hh}j`;
+  if (mm) return `${mm}m`;
+  return sec ? `${sec}d` : '0m';
+}
+function fmtClock(sec) {
+  sec = Math.max(0, Math.floor(sec)); const hh = Math.floor(sec / 3600);
+  return `${hh ? `${hh}:` : ''}${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
+}
+const studyKind = (id) => S.study_kinds.find((k) => k.id === id);
+function activeLog() { return S.study_logs.find((l) => !l.ended_at) || null; }
+function elapsedOf(l, now = Date.now()) { return (l.seconds || 0) + (l.running_since ? Math.max(0, (now - new Date(l.running_since).getTime()) / 1000) : 0); }
+function logDayKey(l) { return dateKey(new Date(l.started_at)); }
+function doneLogs() { return S.study_logs.filter((l) => l.ended_at); }
+function weekStart(d = new Date()) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+function secondsBetween(from, to) {
+  // total detik sesi selesai + sesi berjalan, berdasar tanggal mulai (lokal)
+  const f = dateKey(from); const t = dateKey(to);
+  let s = doneLogs().filter((l) => { const k = logDayKey(l); return k >= f && k <= t; }).reduce((n, l) => n + (l.seconds || 0), 0);
+  const a = activeLog(); if (a) { const k = logDayKey(a); if (k >= f && k <= t) s += elapsedOf(a); }
+  return s;
+}
+function secondsFor(field, id) { return doneLogs().filter((l) => l[field] === id).reduce((n, l) => n + (l.seconds || 0), 0); }
+
+async function ensureStudyDefaults() {
+  if (!hasSchema('study') || S.study_kinds.length) return;
+  const { data, error } = await sb.from('study_kinds').insert(DEFAULT_KINDS.map(([name, color], idx) => ({ name, color, idx }))).select();
+  if (!error && data) S.study_kinds = data;
+}
+async function loadStudyPrefs() {
+  S.studyPrefs = null;
+  if (!hasSchema('study')) return;
+  const { data } = await sb.from('study_prefs').select('*').limit(1);
+  S.studyPrefs = (data && data[0]) || null;
+}
+async function savePrefs(fields) {
+  const row = { user_id: S.user.id, ...prefs(), ...fields, updated_at: new Date().toISOString() };
+  delete row.created_at;
+  const { data, error } = await sb.from('study_prefs').upsert(row).select();
+  if (error) throw error;
+  S.studyPrefs = (data && data[0]) || row;
+}
+
+// ---------- jalannya stopwatch ----------
+async function startStudy(opts = {}) {
+  if (activeLog()) { toast('Masih ada sesi yang berjalan. Selesaikan dulu.', 'bad'); return null; }
+  const mode = opts.mode === 'pomodoro' ? 'pomodoro' : 'stopwatch';
+  const now = new Date().toISOString();
+  const row = {
+    kind_id: opts.kind_id || null, book_id: opts.book_id || null, chapter_id: opts.chapter_id || null, task_id: opts.task_id || null,
+    note: opts.note || '', mode, started_at: now, running_since: now, seconds: 0,
+    plan_seconds: mode === 'pomodoro' ? Math.round((opts.workMin || prefs().pomo_work) * 60) : null,
+  };
+  try { localStorage.removeItem('devault-break'); } catch { /* abaikan */ }
+  if (mode === 'pomodoro' && 'Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission(); } catch { /* abaikan */ } }
+  unlockAudio();
+  const saved = await upsert('study_logs', row);
+  refreshStudyUi();
+  return saved;
+}
+async function pauseStudy() {
+  const l = activeLog(); if (!l || !l.running_since) return;
+  await patch('study_logs', l.id, { seconds: Math.round(elapsedOf(l)), running_since: null, updated_at: new Date().toISOString() });
+  refreshStudyUi();
+}
+async function resumeStudy() {
+  const l = activeLog(); if (!l || l.running_since) return;
+  unlockAudio();
+  await patch('study_logs', l.id, { running_since: new Date().toISOString(), updated_at: new Date().toISOString() });
+  refreshStudyUi();
+}
+async function finishStudy({ auto = false } = {}) {
+  const l = activeLog(); if (!l) return;
+  let sec = Math.round(elapsedOf(l));
+  if (l.plan_seconds && sec > l.plan_seconds) sec = l.plan_seconds;
+  if (!auto && sec < 60 && !(await confirmDialog(`Sesi ini baru ${sec} detik. Tetap simpan?`, 'Simpan'))) return;
+  await patch('study_logs', l.id, { seconds: sec, running_since: null, ended_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+  if (l.mode === 'pomodoro') {
+    try { localStorage.setItem('devault-break', JSON.stringify({ until: Date.now() + prefs().pomo_break * 60000, kind_id: l.kind_id, book_id: l.book_id, chapter_id: l.chapter_id, task_id: l.task_id, note: l.note })); } catch { /* abaikan */ }
+  }
+  toast(`Sesi ${fmtDur(sec, { long: true })} tersimpan.`, 'ok');
+  refreshStudyUi();
+}
+async function discardStudy() {
+  const l = activeLog(); if (!l) return;
+  if (!(await confirmDialog('Batalkan sesi ini? Waktunya tidak akan disimpan.', 'Batalkan sesi'))) return;
+  await removeRow('study_logs', l.id);
+  refreshStudyUi();
+}
+function breakInfo() { try { const b = JSON.parse(localStorage.getItem('devault-break') || 'null'); return b && b.until ? b : null; } catch { return null; } }
+
+// ---------- bunyi & notifikasi ----------
+let audioCtx = null;
+function unlockAudio() { try { audioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch { /* abaikan */ } }
+function chime(times = 3) {
+  try {
+    unlockAudio();
+    const t0 = audioCtx.currentTime;
+    for (let i = 0; i < times; i++) {
+      const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = i % 2 ? 660 : 880;
+      g.gain.setValueAtTime(0.0001, t0 + i * 0.45); g.gain.exponentialRampToValueAtTime(0.25, t0 + i * 0.45 + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.45 + 0.4);
+      o.connect(g).connect(audioCtx.destination); o.start(t0 + i * 0.45); o.stop(t0 + i * 0.45 + 0.42);
+    }
+  } catch { /* abaikan */ }
+}
+function notify(title, body) {
+  try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification(title, { body, icon: '/assets/cat-face.webp' }); } catch { /* abaikan */ }
+}
+
+// ---------- detak tiap detik ----------
+let studyTicker = null;
+let breakAnnounced = null;
+function startStudyTicker() {
+  if (studyTicker) return;
+  studyTicker = setInterval(studyTick, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) studyTick(); });
+}
+function studyTick() {
+  if (!S.user) return;
+  const l = activeLog();
+  if (l && l.mode === 'pomodoro' && l.running_since && l.plan_seconds && elapsedOf(l) >= l.plan_seconds && !l._finishing) {
+    l._finishing = true;
+    chime(4);
+    notify('Pomodoro selesai', `Waktunya istirahat ${prefs().pomo_break} menit.`);
+    run(() => finishStudy({ auto: true }));
+    return;
+  }
+  const b = breakInfo();
+  if (b && Date.now() >= b.until && breakAnnounced !== b.until) {
+    breakAnnounced = b.until;
+    chime(2);
+    notify('Istirahat selesai', 'Siap untuk pomodoro berikutnya?');
+    refreshStudyUi();
+  }
+  document.querySelectorAll('[data-live]').forEach((el) => {
+    const kind = el.dataset.live;
+    const cur = activeLog();
+    if (kind === 'elapsed') el.textContent = cur ? fmtClock(cur.plan_seconds ? Math.max(0, cur.plan_seconds - elapsedOf(cur)) : elapsedOf(cur)) : (b && Date.now() < b.until ? fmtClock((b.until - Date.now()) / 1000) : '00:00');
+    if (kind === 'week') el.textContent = fmtDur(secondsBetween(weekStart(), new Date()));
+    if (kind === 'today') el.textContent = fmtDur(secondsBetween(new Date(), new Date()));
+  });
+}
+function refreshStudyUi() {
+  renderMiniTimer();
+  if (S.view === 'jam' || S.view === 'beranda') renderMain();
+  studyTick();
+}
+
+// ---------- stopwatch mini (selalu terlihat saat berjalan) ----------
+function renderMiniTimer() {
+  let el = document.querySelector('.mini-timer');
+  const l = activeLog();
+  const b = breakInfo();
+  const onBreak = !l && b && Date.now() < b.until;
+  if ((!l && !onBreak) || S.view === 'jam' || !document.querySelector('.shell')) { el?.remove(); return; }
+  if (!el) { el = h('div', { class: 'mini-timer', role: 'status' }); document.body.append(el); }
+  const k = l ? studyKind(l.kind_id) : null;
+  setKids(el,
+    h('span', { class: 'mt-dot', style: { background: onBreak ? '#2f6b57' : safeColor(k?.color) || '#3f68a6' } }),
+    h('button', { class: 'mt-label', title: 'Buka Jam Belajar', onclick: () => go('jam') },
+      h('span', { class: 'mt-kind' }, onBreak ? 'Istirahat' : `${k?.name || 'Belajar'}${l.mode === 'pomodoro' ? ' · pomodoro' : ''}${l.running_since ? '' : ' · dijeda'}`),
+      h('span', { class: 'mt-time', 'data-live': 'elapsed' }, '')),
+    l ? (l.running_since
+      ? h('button', { class: 'mt-btn', title: 'Jeda', onclick: () => run(pauseStudy) }, '❚❚')
+      : h('button', { class: 'mt-btn', title: 'Lanjutkan', onclick: () => run(resumeStudy) }, '▶')) : null,
+    l ? h('button', { class: 'mt-btn', title: 'Selesai & simpan', onclick: () => run(() => finishStudy()) }, '■') : null);
+  studyTick();
+}
+
+// ---------- halaman Jam Belajar ----------
+function linkSelects(init = {}) {
+  const kind = h('select', null, h('option', { value: '' }, '— pilih jenis —'), [...S.study_kinds].sort((a, b) => (a.idx ?? 0) - (b.idx ?? 0)).map((k) => h('option', { value: k.id }, k.name)));
+  kind.value = init.kind_id || '';
+  const books = [...S.books].sort((a, b) => a.title.localeCompare(b.title, 'id'));
+  const bookSel = h('select', null, h('option', { value: '' }, '— tanpa bacaan —'), books.map((b) => h('option', { value: b.id }, b.title.length > 70 ? `${b.title.slice(0, 70)}…` : b.title)));
+  bookSel.value = init.book_id || '';
+  const chSel = h('select');
+  const fillCh = () => {
+    const list = bookSel.value ? chaptersOf(bookSel.value) : [];
+    setKids(chSel, h('option', { value: '' }, list.length ? '— seluruh bacaan —' : '— (tidak ada daftar bab) —'), list.map((c, i) => h('option', { value: c.id }, `${i + 1}. ${c.title}`)));
+    chSel.disabled = !list.length;
+    chSel.value = list.some((c) => c.id === init.chapter_id) ? init.chapter_id : '';
+  };
+  bookSel.addEventListener('change', () => { init.chapter_id = null; fillCh(); });
+  fillCh();
+  const tasks = S.tasks.filter((t) => t.status !== 'selesai' || t.id === init.task_id).sort(byDue);
+  const taskSel = h('select', null, h('option', { value: '' }, '— tanpa tugas —'), tasks.map((t) => h('option', { value: t.id }, t.title)));
+  taskSel.value = init.task_id || '';
+  const note = h('input', { type: 'text', value: init.note || '', placeholder: 'mis. bab 3 Mignolo, draf pendahuluan…' });
+  return {
+    kind, bookSel, chSel, taskSel, note,
+    get: () => ({ kind_id: kind.value || null, book_id: bookSel.value || null, chapter_id: chSel.value || null, task_id: taskSel.value || null, note: note.value.trim() }),
+  };
+}
+let studyPreset = null; // diisi saat tombol "Mulai belajar" ditekan dari halaman buku/tugas
+function startStudyFrom(preset) { studyPreset = preset; go('jam'); }
+
+function viewJam() {
+  const l = activeLog();
+  const b = breakInfo();
+  const onBreak = !l && b && Date.now() < b.until;
+  const p = prefs();
+  if (!hasSchema('study')) {
+    return [h('div', { class: 'page-head' }, h('h1', null, 'Jam Belajar')),
+      h('div', { class: 'notice' }, 'Fitur Jam Belajar belum aktif di database. Jalankan SQL pembaruan Jam Belajar di Supabase (SQL Editor → Run), lalu muat ulang halaman.')];
+  }
+  const preset = studyPreset || (b && !l ? b : {}) || {};
+  studyPreset = null;
+  const sel = linkSelects(l ? { ...l } : { ...preset });
+  if (l) [sel.kind, sel.bookSel, sel.chSel, sel.taskSel, sel.note].forEach((x) => { x.disabled = true; });
+  if (!S.studyMode) S.studyMode = 'stopwatch';
+  const workIn = h('input', { type: 'number', min: '5', max: '120', value: String(p.pomo_work), style: { maxWidth: '80px' } });
+  const breakIn = h('input', { type: 'number', min: '1', max: '60', value: String(p.pomo_break), style: { maxWidth: '80px' } });
+  const modeTabs = h('div', { class: 'tabs', style: { marginBottom: 0 } },
+    [['stopwatch', 'Stopwatch'], ['pomodoro', 'Pomodoro']].map(([id, lb]) => h('button', {
+      class: (l ? l.mode === id : S.studyMode === id) ? 'active' : '', disabled: Boolean(l),
+      onclick: () => { if (!l) { S.studyMode = id; renderMain(); } },
+    }, lb)));
+  const doStart = () => run(async () => {
+    const v = sel.get();
+    if (S.studyMode === 'pomodoro') {
+      const w = Math.min(120, Math.max(5, parseInt(workIn.value, 10) || 25));
+      const br = Math.min(60, Math.max(1, parseInt(breakIn.value, 10) || 5));
+      if (w !== p.pomo_work || br !== p.pomo_break) await savePrefs({ pomo_work: w, pomo_break: br });
+      await startStudy({ ...v, mode: 'pomodoro', workMin: w });
+    } else await startStudy({ ...v, mode: 'stopwatch' });
+  });
+  const k = l ? studyKind(l.kind_id) : null;
+  const timerCard = h('div', { class: `card timer-card ${l ? (l.running_since ? 'running' : 'paused') : onBreak ? 'break' : ''}` },
+    h('div', { class: 'row between' }, modeTabs,
+      h('span', { class: 'small muted' }, l ? (l.running_since ? 'Sedang berjalan' : 'Dijeda') : onBreak ? 'Istirahat' : 'Siap')),
+    h('div', { class: 'timer-big', 'data-live': 'elapsed' }, '00:00'),
+    h('div', { class: 'timer-sub small muted' },
+      l ? [k ? h('span', { class: 'chip' }, h('span', { class: 'dot', style: { background: safeColor(k.color) } }), k.name) : 'Tanpa jenis',
+        l.mode === 'pomodoro' ? ` · hitung mundur ${Math.round(l.plan_seconds / 60)} menit` : ' · stopwatch',
+        ` · mulai ${new Date(l.started_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`]
+        : onBreak ? `Istirahat ${p.pomo_break} menit. Bunyi akan terdengar saat selesai.` : (S.studyMode === 'pomodoro' ? `Hitung mundur ${p.pomo_work} menit belajar, lalu ${p.pomo_break} menit istirahat.` : 'Hitung maju sampai Anda menekan Selesai.')),
+    h('div', { class: 'row timer-btns' },
+      !l ? h('button', { class: 'btn primary big', onclick: doStart }, onBreak ? 'Lewati istirahat & mulai' : (S.studyMode === 'pomodoro' ? '▶ Mulai pomodoro' : '▶ Mulai')) : null,
+      l && l.running_since ? h('button', { class: 'btn big', onclick: () => run(pauseStudy) }, '❚❚ Jeda') : null,
+      l && !l.running_since ? h('button', { class: 'btn primary big', onclick: () => run(resumeStudy) }, '▶ Lanjutkan') : null,
+      l ? h('button', { class: 'btn primary big', onclick: () => run(() => finishStudy()) }, '■ Selesai & simpan') : null,
+      l ? h('button', { class: 'btn ghost', onclick: () => run(discardStudy) }, 'Batalkan sesi') : null,
+      onBreak ? h('button', { class: 'btn ghost', onclick: () => { try { localStorage.removeItem('devault-break'); } catch { /* abaikan */ } refreshStudyUi(); } }, 'Akhiri istirahat') : null),
+    h('div', { class: 'timer-form' },
+      field('Jenis belajar', sel.kind), field('Bacaan', sel.bookSel), field('Bab', sel.chSel), field('Tugas', sel.taskSel),
+      h('div', { class: 'tf-wide' }, field('Catatan singkat', sel.note)),
+      !l && S.studyMode === 'pomodoro' ? h('div', { class: 'row tf-wide' }, field('Belajar (menit)', workIn), field('Istirahat (menit)', breakIn)) : null),
+    l ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Jenis & tautan sesi yang sedang berjalan bisa diubah setelah selesai, lewat Riwayat.') : null,
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'Waktu tetap terhitung walau tab ditutup atau pindah perangkat. Bunyi pengingat Pomodoro hanya terdengar bila tab ini terbuka (boleh di latar belakang).'));
+
+  return [
+    h('div', { class: 'page-head' },
+      h('div', null, h('h1', null, 'Jam Belajar'), h('p', { class: 'muted' }, 'Catat berapa lama dan apa yang Anda pelajari.')),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: () => kindsModal() }, 'Kelola jenis'),
+        h('button', { class: 'btn', onclick: () => logModal(null) }, '+ Sesi manual'))),
+    h('div', { class: 'jam-grid' }, timerCard, studyTargetCard()),
+    studyStats(),
+    studyHistory(),
+  ];
+}
+function studyTargetCard() {
+  const p = prefs();
+  const wk = secondsBetween(weekStart(), new Date());
+  const tgt = (p.weekly_minutes || 0) * 60;
+  const pct = tgt ? Math.min(100, Math.round((wk / tgt) * 100)) : 0;
+  return h('div', { class: 'card stack target-card' },
+    h('div', { class: 'row between' }, h('h3', { style: { margin: 0 } }, 'Target minggu ini'),
+      h('button', { class: 'btn small', onclick: () => targetHoursModal() }, tgt ? 'Ubah' : 'Atur target')),
+    h('div', { class: 'tc-num' }, h('span', { 'data-live': 'week' }, fmtDur(wk)), tgt ? h('span', { class: 'muted' }, ` / ${fmtDur(tgt)}`) : null),
+    tgt ? h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } })) : null,
+    h('p', { class: 'small muted', style: { margin: 0 } }, tgt
+      ? (wk >= tgt ? 'Target minggu ini tercapai.' : `Kurang ${fmtDur(tgt - wk)} lagi. Minggu dihitung Senin–Minggu.`)
+      : 'Belum ada target. Mis. 15 jam per minggu.'),
+    h('div', { class: 'small' }, 'Hari ini: ', h('strong', { 'data-live': 'today' }, fmtDur(secondsBetween(new Date(), new Date())))));
+}
+function targetHoursModal() {
+  const p = prefs();
+  const hrs = h('input', { type: 'number', min: '0', max: '168', step: '0.5', value: p.weekly_minutes ? String(p.weekly_minutes / 60) : '' , placeholder: 'mis. 15' });
+  openModal('Target jam belajar per minggu', h('div', { class: 'stack' }, field('Jam per minggu', hrs, 'Isi 0 atau kosongkan untuk menghapus target.')), [
+    { label: 'Batal' },
+    { label: 'Simpan', kind: 'primary', onClick: async () => { await savePrefs({ weekly_minutes: Math.round((parseFloat(hrs.value) || 0) * 60) }); renderMain(); } }]);
+}
+let statRange = 7;
+function studyStats() {
+  const days = [];
+  const today = new Date();
+  for (let i = statRange - 1; i >= 0; i--) { const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i); days.push(d); }
+  const byDay = new Map(days.map((d) => [dateKey(d), new Map()]));
+  const all = [...doneLogs()];
+  const a = activeLog(); if (a) all.push({ ...a, seconds: elapsedOf(a) });
+  for (const l of all) {
+    const m = byDay.get(logDayKey(l)); if (!m) continue;
+    m.set(l.kind_id || '', (m.get(l.kind_id || '') || 0) + (l.seconds || 0));
+  }
+  const totals = days.map((d) => [...byDay.get(dateKey(d)).values()].reduce((n, x) => n + x, 0));
+  const max = Math.max(3600, ...totals);
+  const kindTotals = new Map();
+  for (const m of byDay.values()) for (const [kid, s] of m) kindTotals.set(kid, (kindTotals.get(kid) || 0) + s);
+  const sum = [...kindTotals.values()].reduce((n, x) => n + x, 0);
+  const color = (kid) => (studyKind(kid) ? safeColor(studyKind(kid).color) : '#9aa8bf');
+  const mStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  return h('div', { class: 'card stack' },
+    h('div', { class: 'row between' },
+      h('h2', { style: { margin: 0 } }, 'Statistik'),
+      h('div', { class: 'tabs', style: { marginBottom: 0 } }, [[7, '7 hari'], [30, '30 hari']].map(([n, lb]) => h('button', { class: statRange === n ? 'active' : '', onclick: () => { statRange = n; renderMain(); } }, lb)))),
+    h('div', { class: 'stat-strip' },
+      h('div', null, h('div', { class: 'n', 'data-live': 'today' }, '—'), h('div', { class: 'l' }, 'Hari ini')),
+      h('div', null, h('div', { class: 'n', 'data-live': 'week' }, '—'), h('div', { class: 'l' }, 'Minggu ini')),
+      h('div', null, h('div', { class: 'n' }, fmtDur(secondsBetween(mStart, today))), h('div', { class: 'l' }, MONTHS[today.getMonth()])),
+      h('div', null, h('div', { class: 'n' }, fmtDur(sum / statRange)), h('div', { class: 'l' }, `Rata-rata/hari (${statRange} hari)`))),
+    h('div', { class: `study-bars n${statRange}` }, days.map((d, i) => {
+      const m = byDay.get(dateKey(d));
+      return h('div', { class: 'sb-col', title: `${fmtDate(dateKey(d))}: ${fmtDur(totals[i])}` },
+        h('div', { class: 'sb-stack', style: { height: `${(totals[i] / max) * 100}%` } },
+          [...m.entries()].map(([kid, s]) => h('div', { style: { flex: String(s), background: color(kid) } }))),
+        h('div', { class: 'sb-lbl' }, statRange === 7 ? DAYS[d.getDay()].slice(0, 3) : (d.getDate() === 1 || i % 5 === 0 ? String(d.getDate()) : '')));
+    })),
+    sum ? h('div', { class: 'kind-bars' }, [...kindTotals.entries()].sort((x, y) => y[1] - x[1]).map(([kid, s]) => h('div', { class: 'kb-row' },
+      h('span', { class: 'kb-name' }, h('span', { class: 'dot', style: { background: color(kid) } }), studyKind(kid)?.name || 'Tanpa jenis'),
+      h('div', { class: 'kb-bar' }, h('div', { style: { width: `${(s / sum) * 100}%`, background: color(kid) } })),
+      h('span', { class: 'kb-val' }, `${fmtDur(s)} · ${Math.round((s / sum) * 100)}%`))))
+      : h('p', { class: 'small muted', style: { margin: 0 } }, `Belum ada catatan belajar dalam ${statRange} hari terakhir.`));
+}
+function linkText(l) {
+  const bk = l.book_id ? book(l.book_id) : null;
+  const ch = l.chapter_id ? S.chapters.find((c) => c.id === l.chapter_id) : null;
+  const tk = l.task_id ? S.tasks.find((t) => t.id === l.task_id) : null;
+  return [bk ? `${bk.title}${ch ? ` — ${ch.title}` : ''}` : null, tk ? `Tugas: ${tk.title}` : null].filter(Boolean).join(' · ');
+}
+let historyLimit = 30;
+function studyHistory() {
+  const list = doneLogs().sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  const shown = list.slice(0, historyLimit);
+  const groups = new Map();
+  for (const l of shown) { const k = logDayKey(l); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(l); }
+  return h('div', { class: 'card stack' },
+    h('h2', { style: { margin: 0 } }, 'Riwayat'),
+    list.length ? [...groups.entries()].map(([k, ls]) => h('div', { class: 'hist-day' },
+      h('div', { class: 'row between hist-head' }, h('strong', null, fmtDate(k)), h('span', { class: 'small muted' }, fmtDur(ls.reduce((n, l) => n + (l.seconds || 0), 0)))),
+      h('div', { class: 'list' }, ls.map((l) => {
+        const kd = studyKind(l.kind_id);
+        const st = new Date(l.started_at);
+        return h('div', { class: 'item hist-item', onclick: () => logModal(l), title: 'Ubah sesi' },
+          h('span', { class: 'hist-time small muted' }, st.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })),
+          h('div', { class: 'grow', style: { minWidth: 0 } },
+            h('div', { class: 'row', style: { gap: '.4rem' } },
+              h('span', { class: 'chip' }, h('span', { class: 'dot', style: { background: (kd ? safeColor(kd.color) : '#9aa8bf') } }), kd?.name || 'Tanpa jenis'),
+              l.mode === 'pomodoro' ? h('span', { class: 'badge' }, 'pomodoro') : l.mode === 'manual' ? h('span', { class: 'badge' }, 'manual') : null),
+            linkText(l) ? h('div', { class: 'small muted' }, linkText(l)) : null,
+            l.note ? h('div', { class: 'small' }, l.note) : null),
+          h('strong', { class: 'hist-dur' }, fmtDur(l.seconds)));
+      })))) : h('div', { class: 'empty small' }, 'Belum ada sesi. Tekan "Mulai" atau tambahkan sesi manual.'),
+    list.length > historyLimit ? h('button', { class: 'btn small', onclick: () => { historyLimit += 30; renderMain(); } }, `Tampilkan lebih banyak (${list.length - historyLimit} lagi)`) : null);
+}
+function logModal(l) {
+  const isNew = !l;
+  const sel = linkSelects(l ? { ...l } : {});
+  const st = l ? new Date(l.started_at) : new Date(Date.now() - 3600000);
+  const dateIn = h('input', { type: 'date', value: dateKey(st) });
+  const timeIn = h('input', { type: 'time', value: `${pad(st.getHours())}:${pad(st.getMinutes())}` });
+  const sec = l ? l.seconds || 0 : 3600;
+  const hIn = h('input', { type: 'number', min: '0', max: '23', value: String(Math.floor(sec / 3600)), style: { maxWidth: '90px' } });
+  const mIn = h('input', { type: 'number', min: '0', max: '59', value: String(Math.round((sec % 3600) / 60)), style: { maxWidth: '90px' } });
+  const actions = [];
+  if (!isNew) actions.push({ label: 'Hapus', kind: 'danger', left: true, onClick: async () => { if (!(await confirmDialog('Hapus sesi ini?'))) return true; await removeRow('study_logs', l.id); renderMain(); return false; } });
+  actions.push({ label: 'Batal' }, {
+    label: 'Simpan', kind: 'primary', onClick: async () => {
+      const dur = (parseInt(hIn.value, 10) || 0) * 3600 + (parseInt(mIn.value, 10) || 0) * 60;
+      if (dur <= 0) { toast('Isi lama belajar.', 'bad'); return true; }
+      if (!dateIn.value) { toast('Isi tanggal.', 'bad'); return true; }
+      const [y, mo, d] = dateIn.value.split('-').map(Number);
+      const [hh, mi] = (timeIn.value || '00:00').split(':').map(Number);
+      const start = new Date(y, mo - 1, d, hh, mi);
+      if (start.getTime() > Date.now()) { toast('Waktu mulai tidak boleh di masa depan.', 'bad'); return true; }
+      const row = { ...sel.get(), started_at: start.toISOString(), ended_at: new Date(start.getTime() + dur * 1000).toISOString(), seconds: dur, running_since: null, updated_at: new Date().toISOString() };
+      if (isNew) await upsert('study_logs', { ...row, mode: 'manual' }); else await patch('study_logs', l.id, row);
+      renderMain();
+      return false;
+    },
+  });
+  openModal(isNew ? 'Tambah sesi manual' : 'Ubah sesi belajar', h('div', { class: 'stack' },
+    h('div', { class: 'row' }, field('Tanggal', dateIn), field('Jam mulai', timeIn), field('Lama (jam)', hIn), field('menit', mIn)),
+    field('Jenis belajar', sel.kind),
+    h('div', { class: 'row' }, field('Bacaan', sel.bookSel), field('Bab', sel.chSel)),
+    field('Tugas', sel.taskSel), field('Catatan singkat', sel.note)), actions, { noFocus: true });
+}
+function kindsModal() {
+  const box = h('div', { class: 'stack' });
+  const draw = () => {
+    const list = [...S.study_kinds].sort((a, b) => (a.idx ?? 0) - (b.idx ?? 0));
+    setKids(box,
+      list.map((k) => {
+        const name = h('input', { type: 'text', value: k.name });
+        const col = h('input', { type: 'color', value: safeColor(k.color) || '#3f68a6', style: { width: '44px', padding: 0 } });
+        const save = debounce(() => run(() => patch('study_kinds', k.id, { name: name.value.trim() || k.name, color: col.value })), 600);
+        name.addEventListener('input', save); col.addEventListener('input', save);
+        const used = S.study_logs.filter((l) => l.kind_id === k.id).length;
+        return h('div', { class: 'row kind-row' }, col, name,
+          h('button', { class: 'btn small danger', title: used ? `Dipakai di ${used} sesi; sesinya menjadi "Tanpa jenis"` : 'Hapus', onclick: () => run(async () => {
+            if (!(await confirmDialog(used ? `Hapus jenis "${k.name}"? ${used} sesi yang memakainya akan menjadi "Tanpa jenis" (waktunya tetap tersimpan).` : `Hapus jenis "${k.name}"?`))) return;
+            await removeRow('study_kinds', k.id);
+            S.study_logs.forEach((l) => { if (l.kind_id === k.id) l.kind_id = null; });
+            draw();
+          }) }, 'Hapus'));
+      }),
+      h('button', { class: 'btn small', onclick: () => run(async () => {
+        await upsert('study_kinds', { name: 'Jenis baru', color: THEME_COLORS[S.study_kinds.length % THEME_COLORS.length], idx: S.study_kinds.length });
+        draw();
+        box.querySelector('.kind-row:last-of-type input[type=text]')?.select();
+      }) }, '+ Tambah jenis'));
+  };
+  draw();
+  openModal('Jenis belajar', h('div', { class: 'stack' }, h('p', { class: 'small muted', style: { margin: 0 } }, 'Perubahan nama dan warna tersimpan otomatis.'), box), [{ label: 'Selesai', kind: 'primary', onClick: () => { renderMain(); } }], { noFocus: true });
+}
+// Ringkasan kecil untuk Beranda
+function studyHomeCard() {
+  if (!hasSchema('study')) return null;
+  const p = prefs();
+  const wk = secondsBetween(weekStart(), new Date());
+  const tgt = (p.weekly_minutes || 0) * 60;
+  const l = activeLog();
+  return h('div', { class: 'card study-home' },
+    h('div', { class: 'sh-main' },
+      h('div', { class: 'eyebrow' }, 'Jam belajar'),
+      h('div', { class: 'sh-num' }, h('span', { 'data-live': 'week' }, fmtDur(wk)), h('span', { class: 'muted' }, tgt ? ` / ${fmtDur(tgt)} minggu ini` : ' minggu ini')),
+      tgt ? h('div', { class: 'progress' }, h('div', { style: { width: `${Math.min(100, Math.round((wk / tgt) * 100))}%` } })) : null,
+      h('div', { class: 'small muted' }, 'Hari ini: ', h('span', { 'data-live': 'today' }, fmtDur(secondsBetween(new Date(), new Date()))))),
+    h('div', { class: 'row' },
+      l ? h('button', { class: 'btn primary', onclick: () => go('jam') }, h('span', { 'data-live': 'elapsed' }, ''), ' · lihat')
+        : h('button', { class: 'btn primary', onclick: () => go('jam') }, '▶ Mulai belajar'),
+      h('button', { class: 'btn', onclick: () => go('jam') }, 'Statistik')));
+}
+function studyBadge(field, id) {
+  if (!hasSchema('study')) return null;
+  const s = secondsFor(field, id);
+  return s ? h('span', { class: 'badge', title: 'Total waktu belajar tercatat' }, `⏱ ${fmtDur(s)}`) : null;
+}
+
+// ---------------------------------------------------------------------
 //  STATISTIK BACAAN
 // ---------------------------------------------------------------------
 function readingFields(b, status) {
@@ -2932,8 +3394,9 @@ function risModal({ bookIds = null } = {}) {
 // ---------------------------------------------------------------------
 async function exportData() {
   const out = { exported_at: new Date().toISOString(), app: 'ruang-belajar', version: 1 };
-  for (const [key, table] of Object.entries({ ...TABLES, messages: 'messages' })) {
+  for (const [key, table] of Object.entries({ ...TABLES, messages: 'messages', ...(hasSchema('study') ? { study_prefs: 'study_prefs' } : {}) })) {
     if (key === 'chapters' && !hasSchema('chapters')) continue;
+    if (key.startsWith('study_') && !hasSchema('study')) continue;
     const { data, error } = await sb.from(table).select('*');
     if (error) throw error;
     out[key] = data;
@@ -3023,6 +3486,7 @@ function loginCard() {
 }
 // Tampilan depan: selalu muncul pertama kali situs dibuka.
 function renderLanding(session) {
+  document.querySelector('.mini-timer')?.remove();
   const loginWrap = h('div', { class: 'landing-login hidden' });
   const enterBtn = h('button', {
     class: 'btn landing-btn', onclick: async () => {
@@ -3057,6 +3521,8 @@ async function enter(session) {
   $('#app').replaceChildren(h('div', { class: 'boot' }, 'Memuat data…'));
   try {
     await loadAll();
+    await ensureStudyDefaults();
+    await loadStudyPrefs();
   } catch (e) {
     console.error(e);
     renderSetupError({}, `Gagal memuat data: ${errMsg(e)}`);
@@ -3064,6 +3530,7 @@ async function enter(session) {
   }
   applyHash();
   renderShell();
+  startStudyTicker();
 }
 
 async function init() {
