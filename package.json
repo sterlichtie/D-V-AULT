@@ -1,0 +1,7 @@
+{
+  "name": "devault",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Website pribadi: jadwal, tugas, perpustakaan, catatan bacaan, kerangka berpikir, dan diskusi dengan Claude."
+}
