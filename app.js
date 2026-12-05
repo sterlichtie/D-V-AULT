@@ -574,6 +574,27 @@ function renderShell() {
   renderNav();
   renderMain();
 }
+// Kartu kecil di bawah menu: bisa dibuka-tutup, pilihannya diingat di perangkat ini.
+function vaultCard() {
+  let open = true;
+  try { open = localStorage.getItem('devault-vcard') !== 'closed'; } catch { /* abaikan */ }
+  const body = h('div', { class: 'vc-body' },
+    h('div', { class: 'vc-cap' }, 'neatly laid · gently made'),
+    toneControl('on-dark'),
+    h('button', { class: 'vc-link', onclick: showLanding }, 'Tampilan depan'));
+  const card = h('div', { class: `vault-card ${open ? '' : 'closed'}` });
+  const head = h('button', {
+    class: 'vc-head', type: 'button', 'aria-expanded': String(open), title: open ? 'Tutup' : 'Buka',
+    onclick: () => {
+      const now = card.classList.toggle('closed');
+      head.setAttribute('aria-expanded', String(!now));
+      head.title = now ? 'Buka' : 'Tutup';
+      try { localStorage.setItem('devault-vcard', now ? 'closed' : 'open'); } catch { /* abaikan */ }
+    },
+  }, h('span', null, 'Tampilan'), h('span', { class: 'vc-chev', 'aria-hidden': 'true' }, '▾'));
+  setKids(card, head, body);
+  return card;
+}
 function renderNav() {
   const nav = $('#nav');
   if (!nav) return;
@@ -586,11 +607,7 @@ function renderNav() {
     }, art(iconSvg(id), 'ico', 'span'), label)),
     h('div', { class: 'spacer' }),
     toneControl('mobile-toggle'),
-    h('div', { class: 'vault-card' },
-      art(ART.stack, 'vc-art'),
-      h('div', { class: 'vc-cap' }, 'neatly laid · gently made'),
-      toneControl('on-dark'),
-      h('button', { class: 'vc-link', onclick: showLanding }, 'Tampilan depan')),
+    vaultCard(),
     h('div', { class: 'who' }, S.user?.email || ''),
   );
 }

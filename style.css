@@ -167,6 +167,8 @@ code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; 
 .shell { display: grid; grid-template-columns: 236px 1fr; min-height: calc(100vh - 36px); margin: 18px; background: var(--bg); border-radius: 30px; overflow: clip;
   box-shadow: 0 30px 80px rgba(10, 25, 55, .14); border: 1px solid var(--line); }
 .nav { background: var(--panel); border-right: 1px solid var(--line); padding: 1.4rem 1rem 1.2rem; position: sticky; top: 18px; height: calc(100vh - 36px); display: flex; flex-direction: column; gap: .3rem; }
+/* Bila layar pendek (atau browser di-zoom), menu bisa digulir sendiri agar kartu bawah tidak terpotong */
+@media (min-width: 861px) { .nav { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; } .nav > * { flex-shrink: 0; } }
 .nav .brand { all: unset; cursor: pointer; display: block; font-family: var(--serif); font-weight: 700; font-size: 1.5rem; color: var(--head); padding: 0 .5rem .2rem; }
 .nav .brand small { display: block; font-family: var(--ui); font-weight: 500; font-size: .66rem; letter-spacing: .14em; text-transform: uppercase; color: var(--blue); margin-top: .15rem; }
 .nav .brand-rule { height: 1px; background: var(--line); margin: .8rem .4rem 1rem; }
@@ -603,3 +605,14 @@ mark { background: var(--pastel); color: var(--head); padding: 0 .15em; border-r
 .mm-hint { position: absolute; left: 12px; right: 12px; bottom: 8px; font-family: var(--ui); font-size: .68rem; color: var(--muted); pointer-events: none; }
 .mm-pane.mm-full { position: fixed; inset: 0; z-index: 80; background: var(--bg); padding: 1rem; }
 .mm-pane.mm-full .mm-stage { height: calc(100vh - 5rem); }
+
+/* Kartu bawah menu: hanya tulisan, bisa dibuka-tutup */
+.vault-card { padding: .55rem .8rem 2.4rem; }
+.vault-card.closed { padding-bottom: 2.1rem; }
+.vault-card .vc-head { all: unset; cursor: pointer; display: flex; align-items: center; justify-content: space-between; width: 100%; box-sizing: border-box;
+  padding: .35rem .2rem; font-family: var(--ui); font-weight: 600; font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: #fff; }
+.vault-card .vc-head:focus-visible { outline: 2px solid #cddcef; outline-offset: 2px; border-radius: 6px; }
+.vault-card .vc-chev { transition: transform .2s; font-size: .8rem; }
+.vault-card.closed .vc-chev { transform: rotate(-90deg); }
+.vault-card .vc-body { padding-top: .35rem; }
+.vault-card.closed .vc-body { display: none; }
