@@ -66,7 +66,7 @@ let CFG = {};
 const AI = () => Boolean(CFG.aiConfigured);
 const S = {
   user: null,
-  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [], chapters: [], study_kinds: [], study_logs: [], studyPrefs: null, studyMode: null,
+  themes: [], books: [], tasks: [], slots: [], sessions: [], targets: [], frameworks: [], conversations: [], chapters: [], chOpen: new Set(), chExpand: new Set(), study_kinds: [], study_logs: [], studyPrefs: null, studyMode: null,
   msgs: {}, schemaMissing: [], fwTab: 'teks',
   view: 'beranda', bookId: null, frameworkId: null, convId: null,
   libTheme: 'all', libSearch: '', libStatus: 'all', libKind: 'all',
@@ -525,29 +525,31 @@ async function removeRow(key, id) {
 const theme = (id) => S.themes.find((t) => t.id === id);
 const book = (id) => S.books.find((b) => b.id === id);
 
-// Simpan otomatis: satu penyimpanan tertunda pada satu waktu, dipaksa selesai saat pindah halaman.
-let pending = null;
-function scheduleSave(fn, indicator) {
+// Simpan otomatis: satu penyimpanan tertunda per kunci (mis. catatan buku, catatan tiap bab),
+// semuanya dipaksa selesai saat pindah halaman.
+const pendingJobs = new Map();
+function scheduleSave(fn, indicator, key = 'main') {
   if (indicator) indicator.textContent = 'Belum tersimpan…';
-  if (pending) pending.timer && clearTimeout(pending.timer);
+  const prev = pendingJobs.get(key);
+  if (prev) clearTimeout(prev.timer);
   const job = {
     fn, indicator,
     run: async () => {
-      if (pending === job) pending = null;
+      if (pendingJobs.get(key) === job) pendingJobs.delete(key);
       if (indicator) indicator.textContent = 'Menyimpan…';
       try { await fn(); if (indicator) indicator.textContent = `Tersimpan ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`; } catch (e) { if (indicator) indicator.textContent = 'Gagal menyimpan!'; toast(errMsg(e), 'bad'); }
     },
   };
   job.timer = setTimeout(job.run, 1200);
-  pending = job;
+  pendingJobs.set(key, job);
 }
 async function flushSave() {
-  if (!pending) return;
-  const job = pending;
-  clearTimeout(job.timer);
-  await job.run();
+  const jobs = [...pendingJobs.values()];
+  jobs.forEach((j) => clearTimeout(j.timer));
+  for (const j of jobs) await j.run();
 }
-window.addEventListener('beforeunload', (e) => { if (pending) { pending.run(); e.preventDefault(); e.returnValue = ''; } });
+function cancelSaves() { pendingJobs.forEach((j) => clearTimeout(j.timer)); pendingJobs.clear(); }
+window.addEventListener('beforeunload', (e) => { if (pendingJobs.size) { pendingJobs.forEach((j) => j.run()); e.preventDefault(); e.returnValue = ''; } });
 
 // ---------------------------------------------------------------------
 //  Navigasi
@@ -1648,7 +1650,7 @@ function viewBook(b) {
           h('button', {
             class: 'btn danger', onclick: () => run(async () => {
               if (!(await confirmDialog(`Hapus "${b.title}" beserta file, sampul, dan semua catatannya? Ini tidak bisa dibatalkan.`))) return;
-              if (pending) { pending.timer && clearTimeout(pending.timer); pending = null; }
+              cancelSaves();
               const files = [b.file_path, b.cover_path].filter(Boolean);
               if (files.length) await sb.storage.from(BUCKET).remove(files);
               await removeRow('books', b.id);
@@ -1669,12 +1671,14 @@ function viewBook(b) {
     chaptersCard(b),
     h('div', { class: 'card' },
       h('div', { class: 'row between', style: { marginBottom: '.8rem' } }, h('h2', { style: { margin: 0 } }, 'Catatan bacaan'), saveState),
+      isBook(b) && hasSchema('chapters') ? h('h3', { style: { margin: '0 0 .6rem' } }, 'Keseluruhan buku') : null,
       h('div', { class: 'notes-grid' }, fields.map(([key, label, ph, cls]) => {
         const ta = h('textarea', { placeholder: ph, oninput: onEdit });
         ta.value = b[key] || '';
         inputs[key] = ta;
         return h('label', { class: `field ${cls}` }, h('span', null, label), ta);
       })),
+      chapterNotesSection(b),
       h('p', { class: 'small muted', style: { marginTop: '.7rem', marginBottom: 0 } }, AI() ? 'Catatan tersimpan otomatis. Saat berdiskusi, Claude membaca catatan ini bersama potongan teks bukunya.' : 'Catatan tersimpan otomatis.')),
   ];
 }
@@ -1701,6 +1705,59 @@ function chapterAt(b, loc) {
 }
 function chapterHasNotes(c) { return CH_NOTE_FIELDS.some(([k]) => c[k] && String(c[k]).trim()); }
 
+// Catatan per bab di dalam kartu "Catatan bacaan"
+function chapterNotesSection(b) {
+  if (!isBook(b) || !hasSchema('chapters')) return null;
+  const list = chaptersOf(b.id);
+  const shown = list.filter((c) => chapterHasNotes(c) || S.chOpen.has(c.id));
+  const others = list.filter((c) => !shown.includes(c));
+  const pick = h('select', { 'aria-label': 'Pilih bab' }, h('option', { value: '' }, others.length ? '— pilih bab —' : '— semua bab sudah punya catatan —'),
+    others.map((c) => h('option', { value: c.id }, `${list.indexOf(c) + 1}. ${c.title}`)));
+  const addBtn = h('button', { class: 'btn small primary', disabled: !others.length, onclick: () => {
+    if (!pick.value) { toast('Pilih babnya dulu.', 'bad'); return; }
+    S.chOpen.add(pick.value); S.chExpand.add(pick.value); renderMain();
+    setTimeout(() => { const el = document.getElementById(`chn-${pick.value}`); el?.scrollIntoView({ behavior: 'smooth', block: 'start' }); el?.querySelector('textarea')?.focus(); }, 60);
+  } }, '+ Tambah catatan bab');
+  return h('div', { class: 'chn-section' },
+    h('div', { class: 'row between', style: { alignItems: 'flex-end' } },
+      h('div', null, h('h3', { style: { margin: 0 } }, 'Catatan per bab'),
+        h('p', { class: 'small muted', style: { margin: '.2rem 0 0' } }, 'Isi, argumen penulis, kritik, dan kutipan untuk tiap bab. Catatan di atas tetap untuk keseluruhan buku.')),
+      list.length ? h('div', { class: 'row' }, pick, addBtn)
+        : h('button', { class: 'btn small', onclick: () => bulkChaptersModal(b) }, 'Buat daftar bab dulu')),
+    !list.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Buku ini belum punya daftar bab. Tambahkan lewat bagian "Bab / bagian" di atas (atau "Ambil dari daftar isi"), lalu pilih bab untuk dicatat.') : null,
+    shown.length ? h('div', { class: 'chn-list' }, shown.map((c) => chapterNoteBlock(b, c, list.indexOf(c) + 1)))
+      : list.length ? h('div', { class: 'empty small' }, 'Belum ada catatan bab. Pilih bab lalu klik "+ Tambah catatan bab".') : null);
+}
+function chapterNoteBlock(b, c, no) {
+  const state = h('span', { class: 'save-state' }, chapterHasNotes(c) ? '' : 'Belum ada catatan');
+  const tas = {};
+  const save = () => scheduleSave(async () => {
+    await patch('chapters', c.id, { ...Object.fromEntries(Object.entries(tas).map(([k, el]) => [k, el.value])), updated_at: new Date().toISOString() });
+  }, state, `ch:${c.id}`);
+  const det = h('details', { class: 'chn', id: `chn-${c.id}`, open: S.chExpand.has(c.id) || (!chapterHasNotes(c)) },
+    h('summary', null,
+      h('span', { class: 'ch-no' }, String(no)),
+      h('span', { class: 'chn-title' }, c.title || '(tanpa judul)', c.author ? h('span', { class: 'muted small' }, ` — ${c.author}`) : null),
+      h('span', { class: `badge ${c.status === 'selesai' ? 'ok' : ''}` }, CH_STATUS[c.status || 'belum'])),
+    h('div', { class: 'notes-grid' }, CH_NOTE_FIELDS.map(([k, l]) => {
+      const ta = h('textarea', { rows: k === 'summary' || k === 'critique' ? 4 : 3, oninput: save,
+        placeholder: { summary: 'Bab ini membahas apa saja?', argument: 'Klaim/argumen penulis di bab ini', critique: 'Kritik saya terhadap bab ini', quotes: 'mis. "…" (hlm. 45)', notes: 'Kaitan dengan proyek, pertanyaan lanjutan…' }[k] });
+      ta.value = c[k] || '';
+      tas[k] = ta;
+      return h('label', { class: `field ${k === 'summary' || k === 'critique' || k === 'argument' ? 'full' : ''}` }, h('span', null, l), ta);
+    })),
+    h('div', { class: 'row between chn-foot' }, state,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small ghost', onclick: () => downloadBlob(new Blob([chapterNoteMarkdown(b, { ...c, ...Object.fromEntries(Object.entries(tas).map(([k, el]) => [k, el.value])) })], { type: 'text/markdown;charset=utf-8' }), `${fileTitle(`${b.title} - ${c.title || 'bab'}`)}.md`) }, 'Ekspor bab ini'),
+        h('button', { class: 'btn small ghost', onclick: () => run(async () => {
+          if (chapterHasNotes(c) && !(await confirmDialog(`Kosongkan catatan bab "${c.title}"? Babnya sendiri tidak dihapus.`, 'Kosongkan'))) return;
+          await flushSave();
+          await patch('chapters', c.id, Object.fromEntries(CH_NOTE_FIELDS.map(([k]) => [k, ''])));
+          S.chOpen.delete(c.id); S.chExpand.delete(c.id); renderMain();
+        }) }, 'Kosongkan catatan'))));
+  det.addEventListener('toggle', () => { if (det.open) S.chExpand.add(c.id); else S.chExpand.delete(c.id); });
+  return det;
+}
 function chaptersCard(b) {
   if (!isBook(b)) return null;
   if (!hasSchema('chapters')) {
@@ -1722,24 +1779,53 @@ function chaptersCard(b) {
     n ? h('div', { class: 'ch-list' }, list.map((c, i) => chapterRow(b, c, i, list)))
       : h('div', { class: 'empty small' }, canToc ? 'Belum ada daftar bab. Klik "Ambil dari daftar isi" atau tambahkan manual.' : 'Belum ada daftar bab.'));
 }
+// Menu titik tiga (⋯) kecil
+function moreMenu(items, label = 'Pilihan lain') {
+  const menu = h('div', { class: 'more-pop hidden', role: 'menu' });
+  const btn = h('button', { class: 'more-btn', type: 'button', title: label, 'aria-label': label, 'aria-haspopup': 'true' }, '⋯');
+  const close = () => { menu.classList.add('hidden'); document.removeEventListener('click', onDoc, true); };
+  const onDoc = (e) => { if (!wrap.contains(e.target)) close(); };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.querySelectorAll('.more-pop:not(.hidden)').forEach((m) => m.classList.add('hidden'));
+    menu.classList.toggle('hidden');
+    if (!menu.classList.contains('hidden')) document.addEventListener('click', onDoc, true);
+  });
+  setKids(menu, items.filter(Boolean).map(([lb, fn, opts = {}]) => h('button', {
+    type: 'button', role: 'menuitem', class: opts.danger ? 'danger' : '', disabled: Boolean(opts.disabled),
+    onclick: () => { close(); fn(); },
+  }, lb)));
+  const wrap = h('div', { class: 'more-wrap' }, btn, menu);
+  return wrap;
+}
 function chapterRow(b, c, i, list) {
   const st = selectEl(CH_STATUS, c.status || 'belum', {
     class: `ch-status s-${c.status || 'belum'}`, 'aria-label': `Status bab ${c.title}`,
     onchange: (e) => run(() => setChapterStatus(b, c, e.target.value)),
   });
   const sub = [c.author, c.pages ? `hlm. ${c.pages}` : null, c.status === 'selesai' && c.finished_at ? `selesai ${fmtDate(c.finished_at)}` : null].filter(Boolean).join(' · ');
+  const canOpen = c.loc != null && hasFile(b);
   return h('div', { class: `ch-row s-${c.status || 'belum'}` },
     h('span', { class: 'ch-no' }, String(i + 1)),
-    h('div', { class: 'grow', style: { minWidth: 0 } },
+    h('div', { class: 'ch-main' },
       h('button', { class: 'ch-title', title: 'Buka isi & catatan bab', onclick: () => chapterModal(b, c) }, c.title || '(tanpa judul)'),
       sub ? h('div', { class: 'small muted' }, sub) : null,
       c.summary ? h('div', { class: 'small ch-sum' }, c.summary.length > 240 ? `${c.summary.slice(0, 240)}…` : c.summary) : null),
-    chapterHasNotes(c) ? h('span', { class: 'badge ok', title: 'Bab ini punya catatan' }, 'catatan') : null,
-    st,
-    c.loc != null && hasFile(b) ? h('button', { class: 'btn small', title: `Buka file di ${locLabel(b, c.loc)}`, onclick: () => run(() => openBookAt(b, c.loc)) }, 'Buka') : null,
-    h('div', { class: 'ch-move' },
-      h('button', { class: 'btn small ghost', title: 'Pindah ke atas', disabled: i === 0, onclick: () => run(() => moveChapter(list, i, -1)) }, '↑'),
-      h('button', { class: 'btn small ghost', title: 'Pindah ke bawah', disabled: i === list.length - 1, onclick: () => run(() => moveChapter(list, i, 1)) }, '↓')));
+    h('div', { class: 'ch-actions' },
+      chapterHasNotes(c) ? h('span', { class: 'badge ok', title: 'Bab ini punya catatan' }, 'catatan') : null,
+      st,
+      canOpen ? h('button', { class: 'btn small ch-open', title: `Buka file di ${locLabel(b, c.loc)}`, onclick: () => run(() => openBookAt(b, c.loc)) }, 'Buka')
+        : h('span', { class: 'ch-open-slot', 'aria-hidden': 'true' }),
+      moreMenu([
+        ['Ubah bab & catatan', () => chapterModal(b, c)],
+        ['Tulis catatan bab di bawah', () => { S.chOpen.add(c.id); renderMain(); setTimeout(() => document.getElementById(`chn-${c.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }],
+        ['Pindah ke atas', () => run(() => moveChapter(list, i, -1)), { disabled: i === 0 }],
+        ['Pindah ke bawah', () => run(() => moveChapter(list, i, 1)), { disabled: i === list.length - 1 }],
+        ['Hapus bab', () => run(async () => {
+          if (!(await confirmDialog(`Hapus bab "${c.title}" beserta catatannya?`))) return;
+          await removeRow('chapters', c.id); renderMain();
+        }), { danger: true }],
+      ], `Pilihan untuk bab ${c.title}`)));
 }
 async function setChapterStatus(b, c, status) {
   await patch('chapters', c.id, { status, finished_at: status === 'selesai' ? (c.finished_at || todayKey()) : null, updated_at: new Date().toISOString() });
@@ -2276,7 +2362,7 @@ function frameworkEditor(f) {
         h('button', {
           class: 'btn danger', onclick: () => run(async () => {
             if (!(await confirmDialog(`Hapus kerangka "${f.title}"?`))) return;
-            if (pending) { clearTimeout(pending.timer); pending = null; }
+            cancelSaves();
             await removeRow('frameworks', f.id);
             S.frameworkId = null;
             renderMain();
