@@ -1148,8 +1148,10 @@ async function lookupDoi(doi) {
   const title = [m.title?.[0], m.subtitle?.[0]].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim();
   const authors = (m.author || []).map(personName).filter(Boolean);
   const editors = (m.editor || []).map(personName).filter(Boolean);
+  const isbn = (m.ISBN || []).map((x) => String(x).replace(/[^\dX]/gi, '')).find((x) => x.length === 13 || x.length === 10);
+  const covers = isBookish && isbn ? coverCandidates(isbn, await googleCoverFor(isbn)) : [];
   return {
-    source: 'Crossref',
+    source: 'Crossref', covers,
     kind: typeMap[m.type] || null,
     title,
     author: (authors.length ? authors : (m.type === 'edited-book' ? editors : [])).join('; '),
@@ -1166,6 +1168,36 @@ async function lookupDoi(doi) {
     },
   };
 }
+// Calon gambar sampul: Open Library (resolusi lebih besar) lalu Google Books.
+function coverCandidates(isbn, gLinks, olCover) {
+  const out = [];
+  if (olCover?.large) out.push(olCover.large);
+  if (isbn) out.push(`https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`);
+  const g = gLinks?.large || gLinks?.medium || gLinks?.thumbnail || gLinks?.smallThumbnail;
+  if (g) out.push(g.replace(/^http:/, 'https:').replace(/&edge=curl/, ''));
+  return [...new Set(out)];
+}
+async function googleCoverFor(isbn) {
+  try {
+    const g = await fetchJson(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+    return g?.items?.[0]?.volumeInfo?.imageLinks || null;
+  } catch { return null; }
+}
+// Mengambil gambar lewat /api/cover (server) lalu memastikan benar-benar gambar sampul.
+async function fetchCover(urls) {
+  for (const u of urls || []) {
+    try {
+      const r = await fetch(`/api/cover?u=${encodeURIComponent(u)}`);
+      if (!r.ok) continue;
+      const blob = await r.blob();
+      const bmp = await createImageBitmap(blob);
+      const okSize = bmp.width >= 60 && bmp.height >= 80 && bmp.height / bmp.width > 0.9 && bmp.height / bmp.width < 2.2;
+      bmp.close?.();
+      if (okSize) return blob;
+    } catch { /* coba calon berikutnya */ }
+  }
+  return null;
+}
 async function lookupIsbn(isbn) {
   // 1) Google Books
   try {
@@ -1173,7 +1205,7 @@ async function lookupIsbn(isbn) {
     const v = g?.items?.[0]?.volumeInfo;
     if (v && v.title) {
       return {
-        source: 'Google Books', kind: 'buku',
+        source: 'Google Books', kind: 'buku', covers: coverCandidates(isbn, v.imageLinks),
         title: [v.title, v.subtitle].filter(Boolean).join(': '),
         author: (v.authors || []).join('; '),
         year: (v.publishedDate || '').slice(0, 4),
@@ -1186,7 +1218,7 @@ async function lookupIsbn(isbn) {
   const d = o?.[`ISBN:${isbn}`];
   if (!d) return null;
   return {
-    source: 'Open Library', kind: 'buku',
+    source: 'Open Library', kind: 'buku', covers: coverCandidates(isbn, null, d.cover),
     title: [d.title, d.subtitle].filter(Boolean).join(': '),
     author: (d.authors || []).map((a) => a.name).filter(Boolean).join('; '),
     year: (String(d.publish_date || '').match(/\d{4}/) || [''])[0],
@@ -1269,11 +1301,17 @@ function bookModal(b) {
   syncKind();
   const identIn = h('input', { type: 'text', placeholder: 'mis. 9780801446979 atau 10.1017/S0020743800021619', value: meta.identifier || '' });
   const identNote = h('p', { class: 'small muted hidden', style: { margin: '.3rem 0 0' } });
-  const identBtn = h('button', { class: 'btn primary', type: 'button' }, 'Isi otomatis');
+  const identBtn = h('button', { class: 'btn primary', type: 'button', style: { whiteSpace: 'nowrap', flex: 'none' } }, 'Isi otomatis');
+  let fetchedCover = null;
+  const useCover = h('input', { type: 'checkbox' });
+  const coverImg = h('img', { alt: 'Sampul dari katalog' });
+  const coverBox = h('label', { class: 'cover-found hidden' }, coverImg,
+    h('span', null, useCover, h('span', { class: 'cf-text' }, '')));
   const doLookup = async () => {
     if (!identIn.value.trim()) { toast('Isi ISBN atau DOI dulu.', 'bad'); return; }
     identBtn.disabled = true; identBtn.textContent = 'Mencari…';
     identNote.classList.add('hidden');
+    fetchedCover = null; coverBox.classList.add('hidden');
     try {
       const r = await lookupIdentity(identIn.value);
       const targets = [['Judul', title, r.title], ['Penulis', author, r.author], ['Tahun', year, r.year],
@@ -1288,7 +1326,22 @@ function bookModal(b) {
       if (r.kind && (!b || overwrite || kind.value === 'buku') && r.kind !== kind.value) { kind.value = r.kind; n += 1; }
       syncKind();
       metaBox.open = true;
-      identNote.textContent = `Ditemukan di ${r.source}: ${n} kolom diisi. Periksa lagi — data katalog kadang kurang lengkap (mis. kota terbit, editor) atau ejaannya berbeda.`;
+      fetchedCover = null; coverBox.classList.add('hidden');
+      if (r.covers?.length) {
+        identBtn.textContent = 'Mencari sampul…';
+        fetchedCover = await fetchCover(r.covers);
+        if (fetchedCover) {
+          if (coverImg.src) URL.revokeObjectURL(coverImg.src);
+          coverImg.src = URL.createObjectURL(fetchedCover);
+          const hasOld = Boolean(b?.cover_path);
+          useCover.checked = !hasOld;
+          coverBox.querySelector('.cf-text').textContent = hasOld ? 'Ganti sampul lama dengan gambar ini' : 'Pakai sampul ini';
+          coverBox.classList.remove('hidden');
+        }
+      }
+      const coverMsg = !r.covers?.length ? ' Sampul tidak tersedia untuk jenis ini (artikel jurnal tidak punya sampul); website memakai sampul buatan.'
+        : fetchedCover ? ' Sampul ditemukan — lihat pratinjau di bawah.' : ' Sampul tidak ditemukan di katalog; unggah gambar sendiri bila perlu.';
+      identNote.textContent = `Ditemukan di ${r.source}: ${n} kolom diisi.${coverMsg} Periksa lagi — data katalog kadang kurang lengkap (mis. kota terbit, editor) atau ejaannya berbeda.`;
       identNote.classList.remove('hidden');
     } catch (e) {
       identNote.textContent = errMsg(e);
@@ -1300,8 +1353,8 @@ function bookModal(b) {
   openModal(isNew ? 'Tambah bacaan' : 'Ubah identitas bacaan', h('div', { class: 'stack' },
     h('div', { class: 'field ident-lookup' }, h('span', null, 'Isi identitas otomatis dari ISBN atau DOI'),
       h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, identIn, identBtn),
-      h('span', { class: 'hint' }, 'ISBN dicari di Google Books/Open Library, DOI di Crossref. Kolom yang masih kosong diisi; kolom yang sudah terisi ditanyakan dulu.'),
-      identNote),
+      h('p', { class: 'small muted', style: { margin: '.3rem 0 0' } }, 'ISBN dicari di Google Books/Open Library, DOI di Crossref. Kolom yang masih kosong diisi; kolom yang sudah terisi ditanyakan dulu.'),
+      identNote, coverBox),
     h('label', { class: 'field' }, h('span', null, 'Jenis bacaan'), kind, kindHint),
     field(isNew ? 'File (PDF, EPUB, MOBI, TXT, atau MD) — opsional' : 'Ganti file (opsional)', file,
       'Maks. 50 MB. Sampul diambil dari halaman pertama PDF atau dari e-book. PDF hasil scan tidak bisa dicari isinya kecuali sudah di-OCR. MOBI ber-DRM (dibeli dari Kindle) tidak bisa dibaca.'),
@@ -1338,8 +1391,10 @@ function bookModal(b) {
           await patch('books', b.id, { file_path: null });
           toast('File dihapus dari penyimpanan vault.', 'ok');
         }
+        const useFetched = !cf && fetchedCover && useCover.checked;
         if (cf) await run(async () => saveCover(saved, await downscaleImage(cf)));
-        if (f) setTimeout(() => run(() => processFile(book(saved.id), f, { store: keep, makeCover: !cf, pre: pre?.file === f ? pre.eb : null })), 0);
+        else if (useFetched) await run(async () => saveCover(saved, await downscaleImage(fetchedCover)));
+        if (f) setTimeout(() => run(() => processFile(book(saved.id), f, { store: keep, makeCover: !cf && !useFetched, pre: pre?.file === f ? pre.eb : null })), 0);
         if (isNew) go('perpustakaan', { bookId: saved.id }); else renderMain();
       },
     },
